@@ -1,0 +1,98 @@
+{
+  "name": "forma",
+  "version": "1.13.0",
+  "description": "Forma – einfaches CAD für den 3D-Druck mit automatischer technischer Zeichnung",
+  "main": "dist/main.cjs",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "start": "node build.mjs && electron .",
+    "dist": "node build.mjs --minify && electron-builder --win --publish never",
+    "release": "node build.mjs --minify && electron-builder --win --publish always",
+    "mcp:config": "node build.mjs && node mcp/print-config.js"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "electron": "^39.8.10",
+    "electron-builder": "^26.18.0",
+    "electron-updater": "^6.8.11",
+    "esbuild": "^0.28.2",
+    "fflate": "^0.8.4",
+    "manifold-3d": "^3.5.5",
+    "occt-import-js": "^0.0.23",
+    "three": "^0.180.0",
+    "three-mesh-bvh": "^0.9.18",
+    "zod": "^4.6.7"
+  },
+  "build": {
+    "appId": "de.nils.forma",
+    "productName": "Forma",
+    "copyright": "© 2026 nils1989sch-byte",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "!dist/**/*.map",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "mcp/forma-mcp.cjs",
+        "to": "mcp/forma-mcp.cjs"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Forma-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Forma",
+      "uninstallDisplayName": "Forma",
+      "deleteAppDataOnUninstall": false
+    },
+    "fileAssociations": [
+      {
+        "ext": "forma",
+        "name": "Forma-Projekt",
+        "description": "Forma-Projekt",
+        "icon": "build/icon.ico"
+      },
+      {
+        "ext": "formwerk",
+        "name": "Forma-Projekt (alt)",
+        "description": "FORMWERK-Projekt",
+        "icon": "build/icon.ico"
+      }
+    ],
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "nils1989sch-byte",
+        "repo": "forma",
+        "releaseType": "release"
+      }
+    ],
+    "compression": "maximum",
+    "electronLanguages": [
+      "de",
+      "en-US"
+    ]
+  },
+  "productName": "Forma",
+  "author": "nils1989sch-byte"
+}
