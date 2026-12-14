@@ -1,10 +1,11 @@
-# Ein Tag (v1.2.3) baut beides aus demselben Stand:
+# Eine neue Versionsnummer in package.json (auf main) baut beides aus demselben Stand:
 # den Windows-Installer als GitHub-Release (daraus holt sich die App ihre Updates)
 # und die Web-/iPad-Fassung auf GitHub Pages.
 name: Release
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+    paths: ['package.json']
   workflow_dispatch:
 
 permissions:
@@ -17,8 +18,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      new: ${{ steps.v.outputs.new }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V=$(node -p "require('./package.json').version")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "new=false" >> "$GITHUB_OUTPUT"; else echo "new=true" >> "$GITHUB_OUTPUT"; fi
+
   windows:
     runs-on: windows-latest
+    needs: check
+    if: needs.check.outputs.new == 'true' || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,7 +51,7 @@ jobs:
 
   web:
     runs-on: ubuntu-latest
-    needs: windows
+    needs: [check, windows]
     environment:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
