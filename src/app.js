@@ -185,6 +185,7 @@ function setSelection(ids, additive = false, toggle = false) {
   if (edgeSel && !(selIds.size === 1 && selIds.has(edgeSel.id))) edgeSel = null;
   syncScene(); renderInspector(); renderList(); renderEdgePanel();
   if (!selIds.size) document.body.classList.remove('insp-open');
+  document.body.classList.toggle('has-sel', selIds.size > 0);
 }
 // Einheiten der Auswahl: Gruppen zählen als ein Teil
 function selItems() {
@@ -433,6 +434,7 @@ function recompute() {
   catch (e) { console.error(e); result = null; toast('Boolesche Operation fehlgeschlagen'); }
   buildResultMesh();
   updateStatus();
+  if (layout === 'check') renderCheck();
   drawingStale = true;
   if (layout !== '3d') renderDrawing();
   requestRender();
@@ -1057,6 +1059,7 @@ function setTouchUI(on) {
 }
 document.body.classList.toggle('touch', touchUI);
 function hoverAt(e) {
+  if (tool === 'place') { placeHover(e); return; }
   if (tool === 'drill') { drillHover(e); return; }
   if (tool === 'measure') { measureHover(e); return; }
   if (tool === 'pull') { pullMove(e); return; }
@@ -1079,6 +1082,7 @@ canvas.parentElement.addEventListener('pointerdown', (e) => {
   let grab = false;
   if (tool === 'select') grab = !!(hoverHandle || pickObject(e));
   else if (tool === 'pull') grab = (pull.phase === 'ready' && onArrow(e)) || !!faceAt(e);
+  else if (tool === 'place') grab = true;
   controls.touches.ONE = grab ? null : THREE.TOUCH.ROTATE;
 }, true);
 for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, (e) => {
@@ -1212,6 +1216,7 @@ canvas.addEventListener('pointerdown', (e) => {
     if (now - lastTap.t < 320 && Math.hypot(e.clientX - lastTap.x, e.clientY - lastTap.y) < 30) { lastTap.t = 0; onDoubleClick(e); return; }
     lastTap = { t: now, x: e.clientX, y: e.clientY };
   }
+  if (tool === 'place') { placeClick(e); return; }
   if (tool === 'drill') { drillClick(e); return; }
   if (tool === 'measure') { measureClick(e); return; }
   if (tool === 'pull') { pullDown(e); canvas.setPointerCapture(e.pointerId); return; }
@@ -1236,6 +1241,7 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 canvas.addEventListener('pointermove', (e) => {
   if (!drag) {
+    if (tool === 'place') { placeHover(e); return; }
     if (tool === 'drill') { drillHover(e); return; }
     if (tool === 'measure') { measureHover(e); return; }
     if (tool === 'pull') { pullMove(e); return; }
@@ -1251,6 +1257,7 @@ canvas.addEventListener('pointermove', (e) => {
   if (drag.type === 'handle') return updateHandleDrag(e);
 });
 canvas.addEventListener('pointerup', (e) => {
+  cursorTip(null);
   if (tool === 'pull') { pullUp(e); return; }
   if (!drag) return;
   const d = drag;
@@ -1358,6 +1365,8 @@ function updateMoveDrag(e) {
     }
     alignLines.geometry.dispose(); alignLines.geometry = new THREE.BufferGeometry().setFromPoints(pts); alignLines.computeLineDistances(); alignLines.visible = pts.length > 0;
   }
+  const sg = (v) => (v > 0 ? '+' : v < 0 ? '−' : '±') + fmt(Math.abs(r3(v)));
+  cursorTip(e, `X ${sg(dx)}  Y ${sg(dy)}${Math.abs(dz) > 0.001 ? `  Z ${sg(dz)}` : ''} mm${guides.length ? '  · bündig' : ''}`);
   // Abstände zu den Nachbarn
   const b = d.box0.clone().translate(new V3(dx, dy, dz));
   const gaps = [];
@@ -1467,6 +1476,8 @@ function updateHandleDrag(e) {
   d.T = T; d.moved = true;
   d.frameNow = { M: T.clone().multiply(d.fr.M), H: H0, local: d.fr.local };
   applyPreview(d.snap, T);
+  if (h.kind === 'rot') cursorTip(e, `${fmt(r2(d.angleDeg || 0))}°`);
+  else { const b = d.snap.box0 || boxOfMany(d.snap.members); const bb = b.clone().applyMatrix4(T).getSize(new V3()); cursorTip(e, `${fmt(r2(bb.x))} × ${fmt(r2(bb.y))} × ${fmt(r2(bb.z))} mm`); }
 }
 
 
@@ -1736,11 +1747,14 @@ function setTool(t) {
   $('#drillPanel').hidden = t !== 'drill';
   $('#measPanel').hidden = t !== 'measure';
   $('#pullPanel').hidden = t !== 'pull';
+  $('#placePanel').hidden = t !== 'place';
+  if (t !== 'place') { placeGhost.visible = false; place.key = null; }
+  document.body.classList.toggle('tool-active', t !== 'select');
   if (t !== 'pull') pullReset(); else pullPanel();
   drillRing.visible = false;
   if (t !== 'measure') clearMeasure();
   else if (!resultMesh) { clearTimeout(recomputeTimer); recompute(); }
-  canvas.style.cursor = t === 'drill' || t === 'measure' || t === 'pull' ? 'crosshair' : '';
+  canvas.style.cursor = t === 'drill' || t === 'measure' || t === 'pull' || t === 'place' ? 'crosshair' : '';
   requestRender();
 }
 
@@ -1765,7 +1779,7 @@ function addShape(key, opts = {}) {
   const def = hDef || SHAPES[key];
   const type = def.type || key;
   const hole = !!hDef;
-  const size = [...def.size];
+  const size = opts.size ? [...opts.size] : [...def.size];
   const count = doc.objects.filter((o) => o.type === type && !!o.hole === hole).length + 1;
   let x = opts.at ? opts.at[0] : controls.target.x, y = opts.at ? opts.at[1] : controls.target.y;
   x = snapV(x); y = snapV(y);
@@ -1887,7 +1901,7 @@ function setView(name) {
   const vf = THREE.MathUtils.degToRad(camera.fov / 2);
   const hf = Math.atan(Math.tan(vf) * camera.aspect);
   const dist = r / Math.sin(Math.min(vf, hf)) * 1.3;
-  const dirs = { iso: [0.85, -1, 0.85], front: [0, -1, 0], top: [0, -0.0001, 1], left: [-1, 0, 0] };
+  const dirs = { iso: [0.85, -1, 0.85], front: [0, -1, 0], top: [0, -0.0001, 1], left: [-1, 0, 0], right: [1, 0, 0] };
   let d = Array.isArray(name) ? name : dirs[name];
   if (!d) d = camera.position.clone().sub(controls.target).normalize().toArray();
   const dir = new V3(...d).normalize();
@@ -1907,7 +1921,7 @@ function buildPalette() {
     b.draggable = true;
     b.innerHTML = `<svg viewBox="0 0 24 24">${icon}</svg><span>${label}</span>`;
     b.title = label + (hole ? ' (Bohrung)' : ''); b.setAttribute('aria-label', b.title);
-    b.addEventListener('click', () => addShape(key));
+    b.addEventListener('click', () => { closeFly(); startPlace(key); });
     b.addEventListener('dragstart', (e) => e.dataTransfer.setData('text/formwerk', key));
     return b;
   };
@@ -2238,9 +2252,10 @@ $('#fitSel').addEventListener('change', (e) => { doc.print.fit = Number(e.target
 function setLayout(l) {
   layout = l;
   const ws = $('#workspace');
-  ws.classList.toggle('w3d', l === '3d'); ws.classList.toggle('sheet', l === 'sheet'); ws.classList.toggle('split', l === 'split');
+  ws.classList.toggle('w3d', l === '3d'); ws.classList.toggle('sheet', l === 'sheet'); ws.classList.toggle('split', l === 'split'); ws.classList.toggle('check', l === 'check');
+  if (l === 'check') { if (!result) { clearTimeout(recomputeTimer); recompute(); } renderCheck(); }
   $$('#layoutSeg button').forEach((b) => b.classList.toggle('on', b.dataset.layout === l));
-  if (l !== '3d') { ensureDrawing(); requestAnimationFrame(fitSheet); }
+  if (l === 'split' || l === 'sheet') { ensureDrawing(); requestAnimationFrame(fitSheet); }
   requestAnimationFrame(resize3d);
 }
 {
@@ -2292,7 +2307,7 @@ function showHelp() {
     ['Auf Ebene legen', 'D'], ['Volumen/Bohrung', 'H'], ['Bohren', 'B'], ['Alles einpassen', 'F'],
     ['Gruppieren / auflösen', 'Strg+G / Strg+Umschalt+G'], ['Duplizieren', 'Strg+D'], ['Kopieren / Einfügen', 'Strg+C / Strg+V'], ['Alles auswählen', 'Strg+A'],
     ['Verschieben im Raster', 'Pfeiltasten, Bild↑/↓'], ['Rückgängig / Wiederholen', 'Strg+Z / Strg+Y'], ['Löschen', 'Entf'], ['Auswahl aufheben', 'Esc'],
-    ['Alle Befehle suchen', 'Strg+K'], ['Messen', 'M'], ['Variable in Feldern', 'z. B. breite-2*wand'], ['Maß in Zeichnung setzen', 'Maß setzen, zwei Punkte'], ['Schichtvorschau', 'Ergebnis an, Regler „Schicht“'],
+    ['Körper setzen', 'K, Körper wählen, dann klicken'], ['Werkzeuge', 'W'], ['Befehlszeile', '/ und tippen, Enter'], ['Alle Befehle suchen', 'Strg+K'], ['Messen', 'M'], ['Variable in Feldern', 'z. B. breite-2*wand'], ['Maß in Zeichnung setzen', 'Maß setzen, zwei Punkte'], ['Schichtvorschau', 'Ergebnis an, Regler „Schicht“'],
   ];
   openModal(`<h2>Bedienung</h2><p class="sub">In Zahlenfeldern kannst du rechnen, zum Beispiel 40/2+3. <span id="verLine"></span></p>
     <div class="help-grid">${rows.map(([a, b]) => `<div><span>${a}</span><kbd>${b}</kbd></div>`).join('')}</div>
@@ -2546,13 +2561,16 @@ window.addEventListener('keydown', (e) => {
   const step = doc.snap * (e.shiftKey ? 10 : 1);
   switch (e.key) {
     case 'Delete': case 'Backspace': deleteSelection(); break;
-    case 'Escape': if (tool !== 'select') setTool('select'); else if (edgeSel) clearEdgeSel(); else setSelection([]); break;
+    case 'Escape': if (!$('#palette').hidden) closeFly(); else if (tool !== 'select') setTool('select'); else if (edgeSel) clearEdgeSel(); else setSelection([]); break;
     case 'd': case 'D': dropSelection(); break;
     case 'b': case 'B': setTool(tool === 'drill' ? 'select' : 'drill'); break;
     case 'm': case 'M': setTool(tool === 'measure' ? 'select' : 'measure'); break;
     case 'p': case 'P': setTool(tool === 'pull' ? 'select' : 'pull'); break;
     case 'h': case 'H': $(`#holeSeg button[data-hole="${selected().every((o) => o.hole) ? 0 : 1}"]`)?.click(); break;
     case 'f': case 'F': setView(null); break;
+    case 'k': case 'K': openFly('shapes'); break;
+    case 'w': case 'W': openFly('tools'); break;
+    case '/': $('#cmdInput').focus(); break;
     case '?': showHelp(); break;
     case 'ArrowLeft': nudge(-step, 0, 0); break;
     case 'ArrowRight': nudge(step, 0, 0); break;
@@ -2564,6 +2582,228 @@ window.addEventListener('keydown', (e) => {
   }
   e.preventDefault();
 });
+
+// ================================================================ Werte am Mauszeiger
+function cursorTip(e, text) {
+  const el = $('#cursorTip');
+  if (!e || !text) { el.hidden = true; return; }
+  const r = $('#pane3d').getBoundingClientRect();
+  el.textContent = text; el.hidden = false;
+  el.style.left = (e.clientX - r.left + 16) + 'px'; el.style.top = (e.clientY - r.top + 18) + 'px';
+}
+
+// ================================================================ Ausklapp-Fenster links
+function openFly(sec) {
+  const pal = $('#palette');
+  const same = !pal.hidden && pal.dataset.sec === sec;
+  closeFly();
+  if (same) return;
+  pal.dataset.sec = sec; pal.hidden = false;
+  $$('#rail [data-fly]').forEach((b) => b.classList.toggle('on', b.dataset.fly === sec));
+  $$('#palette .fly-sec').forEach((x) => { x.hidden = x.dataset.sec !== sec; });
+  const btn = $(`#rail [data-fly="${sec}"]`).getBoundingClientRect(), pr = $('#pane3d').getBoundingClientRect();
+  pal.style.top = Math.max(8, Math.min(btn.top - pr.top - 8, pr.height - pal.offsetHeight - 8)) + 'px';
+}
+function closeFly() { $('#palette').hidden = true; $$('#rail [data-fly]').forEach((b) => b.classList.remove('on')); }
+$('#pane3d').appendChild($('#palette'));
+$('#rail').addEventListener('click', (e) => { const b = e.target.closest('[data-fly]'); if (b) openFly(b.dataset.fly); });
+document.addEventListener('pointerdown', (e) => { if (!$('#palette').hidden && !e.target.closest('#palette, #rail')) closeFly(); }, true);
+$('#palette').addEventListener('click', (e) => { if (e.target.closest('.tools [data-cmd], .lib-list button')) setTimeout(closeFly, 0); });
+
+// ================================================================ Körper setzen: erst Werkzeug, dann klicken
+const place = { key: null, size: null };
+const placeGhost = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(1, 1, 1)), new THREE.LineDashedMaterial({ color: 0x2f6fdf, dashSize: 1.5, gapSize: 1, depthTest: false, transparent: true, opacity: 0.9 }));
+placeGhost.renderOrder = 8; placeGhost.visible = false; overlay.add(placeGhost);
+function placeDef(key) { const h = HOLES.find((x) => x.key === key); return { def: h || SHAPES[key], hole: !!h }; }
+function startPlace(key) {
+  const { def, hole } = placeDef(key); if (!def) return;
+  const saved = readLS('forma.placeSize', {})[key];
+  place.key = key; place.size = saved && saved.length === 3 ? [...saved] : [...def.size];
+  setTool('place');
+  const type = def.type || key;
+  const round = ROUND_TYPES.has(type);
+  const L = round ? [['Ø', 0], ['Höhe', 2]] : [['Breite', 0], ['Tiefe', 1], ['Höhe', 2]];
+  $('#placePanel').innerHTML = `<h3>${hole ? 'Neue Bohrung' : 'Neuer Körper'}: ${def.label}</h3>
+    ${L.map(([l, i]) => `<label class="lf">${l}<span class="unit"><input data-pi="${i}" inputmode="decimal" value="${fmt(place.size[i])}"><i>mm</i></span></label>`).join('')}
+    <p class="hint">Klick auf die Arbeitsebene oder auf eine Fläche setzt ${hole ? 'die Bohrung' : 'den Körper'} dorthin. Esc bricht ab.</p>
+    <div class="sheet-tools"><button id="placeCenter">In die Mitte setzen</button><button id="placeCancel">Abbrechen</button></div>`;
+  $$('#placePanel input[data-pi]').forEach((inp) => inp.addEventListener('input', () => {
+    const v = parseNum(inp.value); if (!(v > 0)) return;
+    const i = Number(inp.dataset.pi); place.size[i] = r3(v); if (round && i === 0) place.size[1] = r3(v);
+    const all = readLS('forma.placeSize', {}); all[key] = place.size; writeLS('forma.placeSize', all);
+    placeGhost.scale.set(...place.size); requestRender();
+  }));
+  $$('#placePanel input').forEach((inp) => inp.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); placeAt(null); } if (e.key === 'Escape') setTool('select'); }));
+  $('#placeCenter').onclick = () => placeAt(null);
+  $('#placeCancel').onclick = () => setTool('select');
+  placeGhost.scale.set(...place.size);
+  if (matchMedia('(max-width: 700px)').matches) document.body.classList.add('insp-open');
+}
+function placePoint(e) {
+  const rc = rayFrom(e);
+  const hit = rc.intersectObjects(pickTargets({ solidsOnly: true }), false)[0];
+  if (hit && worldNormal(hit).z > 0.6) return [hit.point.x, hit.point.y, hit.point.z];
+  const p = new V3();
+  return rc.ray.intersectPlane(groundPlane, p) ? [p.x, p.y, 0] : null;
+}
+function placeHover(e) {
+  const at = placePoint(e);
+  placeGhost.visible = !!at;
+  if (at) { placeGhost.position.set(snapV(at[0]), snapV(at[1]), at[2] + place.size[2] / 2); placeGhost.scale.set(...place.size); placeGhost.computeLineDistances(); cursorTip(e, `${fmt(snapV(at[0]))}, ${fmt(snapV(at[1]))}${at[2] > 0.01 ? ` auf ${fmt(r2(at[2]))}` : ''}`); }
+  else cursorTip(null);
+  requestRender();
+}
+function placeClick(e) { const at = placePoint(e); if (at) placeAt(at, e.shiftKey); }
+function placeAt(at, keep = false) {
+  if (!place.key) return;
+  const key = place.key;
+  addShape(key, at ? { at, size: place.size } : { size: place.size });
+  cursorTip(null);
+  if (!keep) setTool('select');
+}
+
+// ================================================================ Anzeige-Schalter
+{
+  const dimsOn = readLS('forma.dims', true);
+  document.body.classList.toggle('no-dims', !dimsOn);
+  $('#dimsChip').classList.toggle('on', dimsOn);
+  $('#dimsChip').addEventListener('click', () => {
+    const on = document.body.classList.toggle('no-dims') === false;
+    $('#dimsChip').classList.toggle('on', on); writeLS('forma.dims', on);
+  });
+}
+
+// ================================================================ Befehlszeile
+{
+  const inp = $('#cmdInput'), sug = $('#cmdSug');
+  let list = [], idx = 0;
+  const norm = (t) => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  const score = (label, q) => {
+    const L = norm(label), words = norm(q).split(/\s+/).filter(Boolean);
+    if (!words.length) return 0;
+    let sc = 0;
+    for (const w of words) { const i = L.indexOf(w); if (i < 0) return 0; sc += i === 0 || L[i - 1] === ' ' || L[i - 1] === ':' ? 3 : 1; }
+    return sc + (L.replace(/^.*?: /, '') === norm(q) ? 10 : 0);
+  };
+  const render = () => {
+    const q = inp.value.trim();
+    list = q ? commandEntries().map((c) => ({ c, s: score(c.label, q) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s).slice(0, 6).map((x) => x.c) : [];
+    const ai = q.length > 2;
+    idx = 0;
+    sug.innerHTML = list.map((c, i) => `<button data-i="${i}" class="${i === idx ? 'on' : ''}">${c.label}${c.hint ? `<kbd>${c.hint}</kbd>` : ''}</button>`).join('')
+      + (ai ? `<button data-i="ai" class="ai ${list.length ? '' : 'on'}">Den Assistenten fragen: „${q.replace(/</g, '&lt;')}“</button>` : '');
+    if (!list.length && ai) idx = 'ai';
+    sug.hidden = !sug.innerHTML;
+  };
+  const runAt = (i) => {
+    const q = inp.value.trim();
+    inp.value = ''; sug.hidden = true; inp.blur();
+    if (i === 'ai') { F.toggleAssistant(true); $('#asText').value = q; $('#asSend').click(); return; }
+    list[i]?.run();
+  };
+  inp.addEventListener('input', render);
+  inp.addEventListener('focus', render);
+  inp.addEventListener('blur', () => setTimeout(() => { sug.hidden = true; }, 150));
+  inp.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    const n = list.length + (inp.value.trim().length > 2 ? 1 : 0);
+    const keys = [...list.keys(), ...(inp.value.trim().length > 2 ? ['ai'] : [])];
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault(); if (!n) return;
+      let k = keys.indexOf(idx); k = (k + (e.key === 'ArrowDown' ? 1 : -1) + n) % n; idx = keys[k];
+      $$('#cmdSug button').forEach((b) => b.classList.toggle('on', String(b.dataset.i) === String(idx)));
+    } else if (e.key === 'Enter') { e.preventDefault(); if (n) runAt(idx); }
+    else if (e.key === 'Escape') { inp.value = ''; sug.hidden = true; inp.blur(); }
+  });
+  sug.addEventListener('mousedown', (e) => { const b = e.target.closest('button'); if (b) { e.preventDefault(); runAt(b.dataset.i === 'ai' ? 'ai' : Number(b.dataset.i)); } });
+}
+
+// ================================================================ Prüfen: Kennzahlen, Checkliste, Teile
+const MATERIALS = { PLA: 1.24, PETG: 1.27, ABS: 1.04, Aluminium: 2.70, Stahl: 7.85, Messing: 8.5, Holz: 0.6 };
+function meshVolume(pos, idx) {
+  let v = 0;
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i] * 3, b = idx[i + 1] * 3, c = idx[i + 2] * 3;
+    v += pos[a] * (pos[b + 1] * pos[c + 2] - pos[b + 2] * pos[c + 1]) - pos[a + 1] * (pos[b] * pos[c + 2] - pos[b + 2] * pos[c]) + pos[a + 2] * (pos[b] * pos[c + 1] - pos[b + 1] * pos[c]);
+  }
+  return Math.abs(v / 6);
+}
+function meshArea(pos, idx) {
+  let A = 0;
+  for (let i = 0; i < idx.length; i += 3) {
+    const a = idx[i] * 3, b = idx[i + 1] * 3, c = idx[i + 2] * 3;
+    const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+    const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+    A += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+  }
+  return A;
+}
+function meshBodies(pos, idx) {
+  // Teile über gemeinsame Punkte zusammenfassen (Punkte auf 1/1000 mm gerundet)
+  const key = new Map(); const id = new Int32Array(pos.length / 3);
+  for (let i = 0; i < id.length; i++) { const k = `${Math.round(pos[i * 3] * 1000)},${Math.round(pos[i * 3 + 1] * 1000)},${Math.round(pos[i * 3 + 2] * 1000)}`; if (!key.has(k)) key.set(k, key.size); id[i] = key.get(k); }
+  const par = new Int32Array(key.size).map((_, i) => i);
+  const f = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  for (let i = 0; i < idx.length; i += 3) { const a = f(id[idx[i]]), b = f(id[idx[i + 1]]), c = f(id[idx[i + 2]]); par[b] = a; par[f(c)] = a; }
+  const roots = new Set(); for (let i = 0; i < par.length; i++) roots.add(f(i));
+  return roots.size;
+}
+function renderCheck() {
+  const host = $('#paneCheck'); if (!host) return;
+  const vis = doc.objects.filter((o) => !o.hidden);
+  const solids = vis.filter((o) => !o.hole);
+  const mat = doc.check?.material || 'PLA';
+  let size = null, vol = 0, area = 0, bodies = 0;
+  if (result && result.indices.length) {
+    const b = new THREE.Box3().setFromArray(result.positions); size = b.getSize(new V3());
+    vol = result.volume; area = meshArea(result.positions, result.indices); bodies = meshBodies(result.positions, result.indices);
+  }
+  const g = vol / 1000 * MATERIALS[mat];
+  const tile = (label, value, sub = '') => `<div class="kpi"><small>${label}</small><b>${value}</b>${sub ? `<span>${sub}</span>` : ''}</div>`;
+  // Checkliste
+  const items = [];
+  const add = (ok, title, text, act, label) => items.push({ ok, title, text, act, label });
+  add(bodies <= 1, 'Ein zusammenhängender Körper', bodies > 1 ? `Das Ergebnis besteht aus ${bodies} getrennten Teilen.` : 'Alle Teile hängen zusammen.');
+  const loose = vis.filter((o) => o.hole && !o.groupId && !solids.some((s2) => boxOf(s2).intersectsBox(boxOf(o))));
+  add(!loose.length, 'Bohrungen treffen etwas', loose.length ? `${loose.length} Bohrung${loose.length > 1 ? 'en' : ''} schneidet keinen Körper.` : 'Jede Bohrung liegt in einem Körper.', loose.length ? () => { setLayout('3d'); setSelection(loose.map((o) => o.id)); } : null, 'Zeigen');
+  const below = vis.filter((o) => boxOf(o).min.z < -0.01 && !o.hole);
+  add(!below.length, 'Nichts unter der Arbeitsebene', below.length ? `${below.length} Teil${below.length > 1 ? 'e liegen' : ' liegt'} unter der Ebene.` : 'Alles steht auf oder über der Ebene.', below.length ? () => { setSelection(below.map((o) => o.id)); dropSelection(); renderCheck(); } : null, 'Auf Ebene legen');
+  const thin = solids.filter((o) => (o.shell && o.shell.wall < 0.8) || Math.min(...o.size) < 0.8);
+  add(!thin.length, 'Wände nicht zu dünn', thin.length ? `${thin.length} Teil${thin.length > 1 ? 'e sind' : ' ist'} an einer Stelle dünner als 0,8 mm.` : 'Keine Wand unter 0,8 mm.', thin.length ? () => { setLayout('3d'); setSelection(thin.map((o) => o.id)); } : null, 'Zeigen');
+  add(doc.sheet.title && doc.sheet.title !== 'Bauteil', 'Zeichnung hat einen Titel', doc.sheet.title && doc.sheet.title !== 'Bauteil' ? `„${doc.sheet.title}“` : 'Im Schriftfeld steht noch „Bauteil“.', () => { setLayout('sheet'); setTimeout(() => $('#sheetForm input')?.focus(), 100); }, 'Eintragen');
+  add(!isDirty(), 'Gespeichert', isDirty() ? 'Es gibt ungespeicherte Änderungen.' : 'Alles gespeichert.', isDirty() ? () => cmdSave(false) : null, 'Speichern');
+  const open = items.filter((x) => !x.ok).length;
+  const rows = vis.map((o) => {
+    let v = 0; try { const a = shapeArrays(o); v = meshVolume(a.positions, a.indices); } catch (e) { /* ohne Volumen */ }
+    const sz = o.size.map((x) => fmt(r2(x))).join(' × ');
+    return `<tr data-id="${o.id}"><td><span class="dot" style="background:${o.hole ? 'transparent' : o.color}"></span>${escHtml(o.name)}</td><td>${o.hole ? 'Bohrung' : 'Körper'}</td><td>${sz}</td><td class="num">${o.hole ? '–' : fmt(r2(v / 1000))}</td><td>${o.groupId ? escHtml(doc.groups[o.groupId]?.name || '') : ''}</td></tr>`;
+  }).join('');
+  host.innerHTML = `<div class="check-wrap">
+    <div class="check-col">
+      <section class="card"><h2>Kennzahlen</h2>
+        <div class="kpis">
+          ${tile('Teile', String(vis.length), `${solids.length} Körper, ${vis.length - solids.length} Bohrungen`)}
+          ${tile('Abmessungen', size ? `${fmt(r2(size.x))} × ${fmt(r2(size.y))} × ${fmt(r2(size.z))}` : '–', 'mm')}
+          ${tile('Volumen', size ? fmt(r2(vol / 1000)) : '–', 'cm³')}
+          ${tile('Oberfläche', size ? fmt(r2(area / 100)) : '–', 'cm²')}
+          ${tile('Gewicht', size ? fmt(r2(g)) : '–', `g · <select id="matSel">${Object.keys(MATERIALS).map((m) => `<option${m === mat ? ' selected' : ''}>${m}</option>`).join('')}</select>`)}
+          ${tile('Einzelteile', size ? String(bodies) : '–', bodies > 1 ? 'getrennt' : 'zusammenhängend')}
+        </div>
+      </section>
+      <section class="card"><h2>Teile</h2>
+        <table class="parts"><thead><tr><th>Name</th><th>Art</th><th>Maße (mm)</th><th class="num">Volumen (cm³)</th><th>Gruppe</th></tr></thead><tbody>${rows || '<tr><td colspan="5" class="muted">Noch keine Teile.</td></tr>'}</tbody></table>
+      </section>
+    </div>
+    <div class="check-col">
+      <section class="card"><h2>Prüfliste <small class="muted">${open ? `${open} offen` : 'alles erledigt'}</small></h2>
+        <ul class="checklist">${items.map((x, i) => `<li><span class="st ${x.ok ? 'ok' : 'todo'}">${x.ok ? 'passt' : 'offen'}</span><div><b>${x.title}</b><small>${x.text}</small></div>${x.act ? `<button data-act="${i}">${x.label}</button>` : ''}</li>`).join('')}</ul>
+      </section>
+    </div>
+  </div>`;
+  $('#matSel')?.addEventListener('change', (e) => { doc.check = { ...(doc.check || {}), material: e.target.value }; commit(); renderCheck(); });
+  host.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', () => items[Number(b.dataset.act)].act()));
+  host.querySelectorAll('tr[data-id]').forEach((tr) => tr.addEventListener('click', () => { setLayout('3d'); setSelection([Number(tr.dataset.id)]); }));
+}
 
 // ================================================================ Start
 async function start() {
@@ -2827,12 +3067,16 @@ async function apiCall(tool, args, quiet = false) {
 
 // ================================================================ Neu in dieser Version
 const WHATS_NEW = [
-  ['PC und Web gleichauf', 'Windows-App und Web-Fassung entstehen jetzt aus demselben Stand und erscheinen gleichzeitig. Die Web-Fassung liegt unter nils1989sch-byte.github.io/forma.'],
-  ['Update-Hinweis', 'Gibt es eine neue Version, lädt Forma sie im Hintergrund. Oben erscheint dann „Update bereit · Neu starten“. Geprüft wird beim Start, stündlich und wenn du zu Forma zurückkehrst.'],
+  ['Neuer Aufbau', 'Oben wechselst du zwischen Modell, Geteilt, Zeichnung und Prüfen. Die Werkzeuge sitzen in einer schmalen Leiste links in der Ansicht, Körper, Werkzeuge und Bauteile klappen daneben auf.'],
+  ['Erst Werkzeug, dann klicken', 'Wählst du einen Körper, stehen rechts seine Maße. Ein Klick auf die Arbeitsebene oder eine Fläche setzt ihn genau dort hin.'],
+  ['Rechts nur, was gerade zählt', 'Mit Auswahl zeigt die rechte Seite das Teil, ohne Auswahl die Projektdaten, bei einem Werkzeug dessen Einstellungen.'],
+  ['Werte am Mauszeiger', 'Beim Verschieben, Drehen und Ziehen an Griffen steht das Maß direkt neben der Maus.'],
+  ['Befehlszeile', 'Unten tippst du Befehle wie „Zylinder“ oder „Spiegeln“. Alles andere geht an den Assistenten.'],
+  ['Prüfen', 'Eine eigene Seite mit Kennzahlen, Teileliste und Prüfliste.'],
 ];
 function showWhatsNew() {
   const v = window.formwerkNative?.version ? null : null;
-  const cur = '1.13.0';
+  const cur = '1.14.0';
   if (readLS('forma.seenVersion', '') === cur) return;
   writeLS('forma.seenVersion', cur);
   if (!doc.objects.length && !readLS('forma.everUsed', false)) { writeLS('forma.everUsed', true); return; }

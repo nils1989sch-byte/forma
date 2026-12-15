@@ -63,6 +63,8 @@ export const UI_ICONS = {
   chamfer: '<path d="M5 20v-9l6-6h8"/>',
   'em-all': '<rect x="5" y="5" width="14" height="14" rx="4"/>',
   'em-vertical': '<path d="M7 4v16M17 4v16"/><path d="M4 7h3M17 7h3" opacity=".5"/>',
+  'add-shape': '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9" opacity=".55"/><circle cx="18.5" cy="18.5" r="4" fill="var(--panel, #fff)"/><path d="M18.5 16.5v4M16.5 18.5h4"/>',
+  tools: '<path d="M14.7 6.3a4 4 0 00-5.4 5.2L4 16.8V20h3.2l5.3-5.3a4 4 0 005.2-5.4l-2.5 2.5-2.6-.6-.6-2.6z"/>',
   multi: '<rect x="3" y="3" width="12" height="12" rx="2"/><path d="M9 21h10a2 2 0 002-2V9"/>',
 };
 const svg = (p) => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${p}</svg>`;
@@ -73,11 +75,11 @@ export function applyIcons(root = document) {
     // freien Text in ein <span class="lbl"> packen, damit schmale Ansichten nur das Symbol zeigen können
     for (const n of [...el.childNodes]) if (n.nodeType === 3 && n.textContent.trim()) { const s = document.createElement('span'); s.className = 'lbl'; s.textContent = n.textContent.trim(); n.replaceWith(s); }
     if (!el.title) el.title = el.textContent.trim();
+    if (el.dataset.key && !el.title.includes('(' + el.dataset.key + ')')) el.title += ` (${el.dataset.key})`;
     el.insertAdjacentHTML('afterbegin', svg(p)); el.classList.add('has-ic');
   };
   root.querySelectorAll('[data-cmd]:not([data-ic])').forEach((el) => put(el, el.dataset.cmd));
   root.querySelectorAll('[data-tool]').forEach((el) => put(el, 'tool-' + el.dataset.tool));
-  root.querySelectorAll('[data-layout]').forEach((el) => put(el, 'layout-' + el.dataset.layout));
   root.querySelectorAll('[data-ic]').forEach((el) => put(el, el.dataset.ic));
   const mb = root.querySelector('#multiBtn'); if (mb) put(mb, 'multi');
   const more = root.querySelector('#btnMore'); if (more) put(more, 'more');

@@ -26,11 +26,13 @@
     <button data-cmd="undo" class="icon" title="Rückgängig (Strg+Z)"><svg viewBox="0 0 24 24"><path d="M9 7L4 12l5 5M4 12h11a5 5 0 010 10h-3"/></svg></button>
     <button data-cmd="redo" class="icon" title="Wiederholen (Strg+Y)"><svg viewBox="0 0 24 24"><path d="M15 7l5 5-5 5M20 12H9a5 5 0 000 10h3"/></svg></button>
   </div>
-  <div class="seg" id="layoutSeg">
-    <button data-layout="3d">3D</button>
+  <div class="spacer"></div>
+  <nav class="tabs" id="layoutSeg">
+    <button data-layout="3d">Modell</button>
     <button data-layout="split" class="on">Geteilt</button>
     <button data-layout="sheet">Zeichnung</button>
-  </div>
+    <button data-layout="check">Prüfen</button>
+  </nav>
   <div class="spacer"></div>
   <button id="updatePill" class="update-pill" hidden></button>
   <span id="claudeBadge" class="badge" hidden title="Claude hat gerade über die MCP-Verbindung gearbeitet">Claude verbunden</span>
@@ -71,26 +73,33 @@
 </header>
 
 <main id="main">
-  <aside id="palette">
-    <h3>Körper</h3>
-    <div class="shapes" id="shapeList"></div>
-    <h3>Bohrungen</h3>
-    <div class="shapes" id="holeList"></div>
-    <h3>Werkzeuge</h3>
-    <div class="tools">
-      <button data-cmd="import-3d">3D-Datei importieren</button>
-      <button data-cmd="generators">Generatoren</button>
-      <button data-cmd="import-outline">Bild / SVG</button>
-      <button data-cmd="import-part">Ersatzteil aus Foto</button>
-      <button data-cmd="import-relief">Relief / Lithophane</button>
-      <button data-cmd="sketch">Skizze …</button>
-      <button data-cmd="lid">Deckel</button>
-      <button data-cmd="mirror">Spiegeln</button>
-      <button data-cmd="pattern">Muster</button>
-      <button data-cmd="split">Teilen</button>
+  <aside id="palette" class="flyout" hidden>
+    <div class="fly-sec" data-sec="shapes">
+      <h3>Körper</h3>
+      <div class="shapes" id="shapeList"></div>
+      <h3>Bohrungen</h3>
+      <div class="shapes" id="holeList"></div>
+      <p class="hint">Antippen, dann auf die Arbeitsebene oder eine Fläche klicken. Oder direkt hineinziehen.</p>
     </div>
-    <h3 class="lib-head">Bauteile <button id="libManage" title="Bibliothek verwalten" data-ic="settings"></button><button id="libSave" title="Auswahl als Bauteil speichern" data-ic="lib-save"></button></h3>
-    <div id="libList" class="lib-list"></div>
+    <div class="fly-sec" data-sec="tools">
+      <h3>Werkzeuge</h3>
+      <div class="tools">
+        <button data-cmd="import-3d" data-tip-label>3D-Datei importieren</button>
+        <button data-cmd="generators">Generatoren</button>
+        <button data-cmd="import-outline">Bild / SVG</button>
+        <button data-cmd="import-part">Ersatzteil aus Foto</button>
+        <button data-cmd="import-relief">Relief / Lithophane</button>
+        <button data-cmd="sketch">Skizze</button>
+        <button data-cmd="lid">Deckel</button>
+        <button data-cmd="mirror">Spiegeln</button>
+        <button data-cmd="pattern">Muster</button>
+        <button data-cmd="split">Teilen</button>
+      </div>
+    </div>
+    <div class="fly-sec" data-sec="lib">
+      <h3 class="lib-head">Meine Bauteile <button id="libManage" title="Bibliothek verwalten" data-ic="settings"></button><button id="libSave" title="Auswahl als Bauteil speichern" data-ic="lib-save"></button></h3>
+      <div id="libList" class="lib-list"></div>
+    </div>
   </aside>
 
   <section id="workspace" class="split">
@@ -98,16 +107,29 @@
       <canvas id="c3d" tabindex="0"></canvas>
       <div id="labels"></div>
       <div id="boxsel" hidden></div>
-      <div class="overlay tl">
-        <div class="seg small" id="toolSeg">
-          <button data-tool="select" class="on" title="Auswählen und verschieben (Esc)">Auswählen</button>
-          <button data-tool="drill" title="Bohrung per Klick auf eine Fläche (B)">Bohren</button>
-          <button data-tool="measure" title="Abstand und Winkel messen (M)">Messen</button>
-          <button data-tool="pull" title="Fläche oder Bereich herausziehen oder hineindrücken (P)">Ziehen</button>
+      <div class="rail" id="rail">
+        <div id="toolSeg" class="rail-group">
+          <button data-tool="select" class="on" title="Auswählen und verschieben" data-key="Esc">Auswählen</button>
+          <button data-tool="drill" title="Bohrung per Klick auf eine Fläche" data-key="B">Bohren</button>
+          <button data-tool="measure" title="Abstand und Winkel messen" data-key="M">Messen</button>
+          <button data-tool="pull" title="Fläche oder Bereich herausziehen oder hineindrücken" data-key="P">Ziehen</button>
         </div>
+        <div class="rail-sep"></div>
+        <div class="rail-group">
+          <button data-fly="shapes" data-ic="add-shape" title="Körper und Bohrungen" data-key="K">Körper</button>
+          <button data-fly="tools" data-ic="tools" title="Werkzeuge" data-key="W">Werkzeuge</button>
+          <button data-fly="lib" data-ic="library" title="Meine Bauteile">Bauteile</button>
+        </div>
+      </div>
+      <div class="viewbar" id="viewbar">
+        <div class="vb-row">
+          <button data-view="iso">Iso</button><button data-view="top">Oben</button><button data-view="front">Vorne</button><button data-view="right">Rechts</button><button data-view="fit" title="Alles zeigen (F)">Einpassen</button>
+        </div>
+      </div>
+      <div class="overlay tl">
         <button class="pill" id="inspOpen" title="Eigenschaften der Auswahl" data-ic="props"></button>
         <button class="pill touch-only" id="multiBtn" title="Mehrfachauswahl: weitere Teile antippen"></button>
-        <label class="pill" title="Raster zum Einrasten"><svg class="ic" viewBox="0 0 24 24"><path d="M4 4h16v16H4zM4 9.3h16M4 14.6h16M9.3 4v16M14.6 4v16"/></svg>
+        <label class="pill" title="Raster zum Einrasten">Raster
           <select id="snapSel">
             <option value="0.1">0,1 mm</option>
             <option value="0.5">0,5 mm</option>
@@ -117,38 +139,25 @@
             <option value="10">10 mm</option>
           </select>
         </label>
-        <label class="pill toggle ictog" title="Ergebnis zeigen: Bohrungen abgezogen, Teile vereint"><input type="checkbox" id="resultChk"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z" fill="currentColor" fill-opacity=".22"/><path d="M4 7.5l8 4.5 8-4.5M12 12v9"/></svg><span class="tl">Ergebnis</span></label>
-        <label class="pill toggle ictog" title="Überhänge rot markieren"><input type="checkbox" id="overhangChk"><svg class="ic" viewBox="0 0 24 24"><path d="M3 20h7V9h11"/><path d="M15 12v6M12.5 15.5L15 18l2.5-2.5"/></svg></label>
+        <button class="chip on" id="dimsChip" title="Maße an der Auswahl zeigen">Maße</button>
+        <label class="chip" title="Ergebnis zeigen: Bohrungen abgezogen, Teile vereint"><input type="checkbox" id="resultChk">Ergebnis</label>
+        <label class="chip" title="Überhänge rot markieren"><input type="checkbox" id="overhangChk">Überhänge</label>
         <span class="pill busy" id="busyPill" hidden>rechnet …</span>
         <label class="pill layer" id="layerPill" hidden>Schicht <input type="range" id="layerRange" min="0" max="100" value="100"><span id="layerVal"></span></label>
       </div>
+      <div class="cmdline" id="cmdline">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>
+        <input id="cmdInput" placeholder="Befehl oder Wunsch, etwa „Zylinder“ oder „Dose 60 × 40“" autocomplete="off" spellcheck="false">
+        <kbd>/</kbd>
+        <div id="cmdSug" class="cmd-sug" hidden></div>
+      </div>
+      <div id="cursorTip" class="cursor-tip" hidden></div>
       <div id="edgePanel" class="floatpanel edgepanel" hidden></div>
-      <div id="pullPanel" class="floatpanel" hidden>
-        <div class="fp-title">Drücken / Ziehen</div>
-        <div id="pullOut"></div>
-      </div>
-      <div id="measPanel" class="floatpanel" hidden>
-        <div class="fp-title">Messen</div>
-        <div id="measOut" class="meas-out"><p class="hint">Zwei Punkte anklicken. Ecken, Kanten und Mittelpunkte runder Körper rasten ein.</p></div>
-        <div class="sheet-tools"><button id="measClear">Neu messen</button><button id="measCopy">Kopieren</button></div>
-      </div>
-      <div id="drillPanel" class="floatpanel" hidden>
-        <div class="fp-title">Bohrung per Klick</div>
-        <label class="lf">Art
-          <select id="drillPreset"></select>
-        </label>
-        <label class="lf">Durchmesser<span class="unit"><input id="drillDia" inputmode="decimal" value="5"><i>mm</i></span></label>
-        <label class="lf">Tiefe<span class="unit"><input id="drillDepth" inputmode="decimal" placeholder="durch"><i>mm</i></span></label>
-        <p class="hint">Leeres Feld bei Tiefe bedeutet durchgehend. Auf einer geraden Fläche rastet die Mitte im Raster ein.</p>
-      </div>
       <div class="overlay tr" id="cubeHost">
-        <div class="cube-btns">
-          <button data-view="iso" title="Isometrisch" data-ic="iso"></button>
-          <button data-view="fit" title="Alles zeigen (F)" data-ic="fit"></button>
-        </div>
       </div>
       <div class="status" id="status3d"></div>
     </div>
+    <div id="paneCheck"></div>
     <div id="splitter"></div>
     <div id="paneSheet">
       <div class="sheetbar">
@@ -166,6 +175,26 @@
 
   <aside id="inspector">
     <button id="inspClose" title="Schließen" aria-label="Eigenschaften schließen"></button>
+    <section id="placePanel" class="panel toolcard" hidden></section>
+      <div id="pullPanel" class="panel toolcard" hidden>
+        <h3>Drücken / Ziehen</h3>
+        <div id="pullOut"></div>
+      </div>
+      <div id="measPanel" class="panel toolcard" hidden>
+        <h3>Messen</h3>
+        <div id="measOut" class="meas-out"><p class="hint">Zwei Punkte anklicken. Ecken, Kanten und Mittelpunkte runder Körper rasten ein.</p></div>
+        <div class="sheet-tools"><button id="measClear">Neu messen</button><button id="measCopy">Kopieren</button></div>
+      </div>
+      <div id="drillPanel" class="panel toolcard" hidden>
+        <h3>Bohrung per Klick</h3>
+        <label class="lf">Art
+          <select id="drillPreset"></select>
+        </label>
+        <label class="lf">Durchmesser<span class="unit"><input id="drillDia" inputmode="decimal" value="5"><i>mm</i></span></label>
+        <label class="lf">Tiefe<span class="unit"><input id="drillDepth" inputmode="decimal" placeholder="durch"><i>mm</i></span></label>
+        <p class="hint">Leeres Feld bei Tiefe bedeutet durchgehend. Auf einer geraden Fläche rastet die Mitte im Raster ein.</p>
+      </div>
+
     <section id="objPanel" class="panel">
       <div class="obj-head"><h3 id="objTitle">Objekt</h3>
         <div class="obj-acts" id="objActs">
@@ -299,14 +328,14 @@
       <ul id="objList"></ul>
     </section>
 
-    <section class="panel" id="varPanel">
+    <section class="panel proj-panel" id="varPanel">
       <h3>Variablen</h3>
       <div id="varList"></div>
       <div class="var-add"><input id="varName" placeholder="Name, z. B. Wand" spellcheck="false"><input id="varVal" placeholder="Wert" inputmode="decimal"><button id="varAdd">+</button></div>
       <p class="hint">In jedem Zahlenfeld nutzbar, etwa „Wand*2+10“. Ändert sich der Wert, passen sich alle Felder an.</p>
     </section>
 
-    <section class="panel" id="printPanel">
+    <section class="panel proj-panel" id="printPanel">
       <h3>3D-Druck</h3>
       <label class="lf">Drucker<select id="bedSel"></select></label>
       <label class="lf">Passung<select id="fitSel">
@@ -322,7 +351,7 @@
       <div id="printWarn" class="warn" hidden></div>
     </section>
 
-    <section class="panel" id="sheetPanel">
+    <section class="panel proj-panel" id="sheetPanel">
       <h3>Schriftfeld</h3>
       <label class="lf">Benennung<input data-s="title" type="text"></label>
       <label class="lf">Zeichnungsnr.<input data-s="number" type="text"></label>

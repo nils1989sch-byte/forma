@@ -63,7 +63,7 @@ export function initTips({ readLS }) {
   const show = (el, key) => {
     const t = TIPS[key]; if (!t) return;
     cur = el;
-    pop.querySelector('b').textContent = t.title;
+    pop.querySelector('b').innerHTML = t.title.replace(/[&<]/g, (c) => (c === '&' ? '&amp;' : '&lt;')) + (el.dataset.key ? ` <kbd>${el.dataset.key}</kbd>` : '');
     pop.querySelector('p').textContent = t.text;
     const wantVideo = readLS('forma.tipVideos', true);
     vid.hidden = !wantVideo;
@@ -72,7 +72,7 @@ export function initTips({ readLS }) {
     // neben das Element setzen, innerhalb des Fensters
     const r = el.getBoundingClientRect(), pw = pop.offsetWidth, ph = pop.offsetHeight, W = innerWidth, H = innerHeight;
     let x, y;
-    if (r.left < 260) { x = r.right + 10; y = r.top - 10; }           // linke Leiste
+    if (r.left < 260 || el.closest('#rail, #palette')) { x = r.right + 10; y = r.top - 10; }           // linke Leiste
     else if (r.left > W - 320) { x = r.left - pw - 10; y = r.top - 10; } // rechte Leiste
     else { x = r.left; y = r.bottom + 8; }                             // Werkzeugleiste oben
     pop.style.left = Math.max(8, Math.min(W - pw - 8, x)) + 'px';
