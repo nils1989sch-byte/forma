@@ -46,6 +46,7 @@
       <button data-cmd="projects" class="web-only">Projekte …</button>
       <button data-cmd="open-file" class="web-only">Datei öffnen …</button>
       <button data-cmd="export-forma" class="web-only">Als Datei teilen …</button>
+      <button data-cmd="export-step">STEP exportieren …</button>
       <button data-cmd="get-windows" class="web-only">Forma für Windows …</button>
       <hr class="web-only">
       <button data-cmd="assistant" class="menu-assist">Assistent …</button>
@@ -176,6 +177,7 @@
   <aside id="inspector">
     <button id="inspClose" title="Schließen" aria-label="Eigenschaften schließen"></button>
     <section id="placePanel" class="panel toolcard" hidden></section>
+    <section id="facePanel" class="panel toolcard" hidden></section>
       <div id="pullPanel" class="panel toolcard" hidden>
         <h3>Drücken / Ziehen</h3>
         <div id="pullOut"></div>
@@ -209,6 +211,10 @@
         <div class="seg full" id="holeSeg">
           <button data-hole="0" data-ic="solid" title="Körper (Volumen)">Körper</button>
           <button data-hole="1" data-ic="hole" title="Bohrung (wird abgezogen)">Bohrung</button>
+        </div>
+        <div class="cad-row" id="cadRow" hidden>
+          <div><b>CAD-Körper</b><small id="cadInfo"></small></div>
+          <button id="btnFaceEdit" class="primary" title="Flächen löschen, verschieben, Bohrungen ändern, Kanten runden">Flächen bearbeiten</button>
         </div>
         <div class="row" id="colorRow"></div>
 

@@ -18,6 +18,13 @@ await esbuild.build({
   entryPoints: ['src/viewer.js'], bundle: true, format: 'iife', platform: 'browser', target: 'chrome110',
   outfile: 'dist/viewer.js', minify: true, logLevel: 'warning',
 });
+// CAD-Kern (OpenCascade) im Worker
+await esbuild.build({
+  entryPoints: ['src/occ-worker.js'], bundle: true, format: 'esm', platform: 'browser', target: ['chrome120', 'safari16'],
+  outfile: 'dist/occ-worker.js', external: ['fs', 'path', 'crypto', 'ws', 'worker_threads', 'url', 'module'], minify: process.argv.includes('--minify'), logLevel: 'warning',
+});
+mkdirSync('dist/occ', { recursive: true });
+cpSync('node_modules/opencascade.js/dist/opencascade.full.wasm', 'dist/occ/opencascade.full.wasm');
 cpSync('app/index.html', 'dist/index.html');
 cpSync('app/style.css', 'dist/style.css');
 cpSync('node_modules/manifold-3d/manifold.wasm', 'dist/manifold.wasm');

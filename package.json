@@ -1,6 +1,6 @@
 {
   "name": "forma",
-  "version": "1.14.2",
+  "version": "1.15.0",
   "description": "Forma – einfaches CAD für den 3D-Druck mit automatischer technischer Zeichnung",
   "main": "dist/main.cjs",
   "private": true,
@@ -20,6 +20,7 @@
     "fflate": "^0.8.4",
     "manifold-3d": "^3.5.5",
     "occt-import-js": "^0.0.23",
+    "opencascade.js": "^2.0.0-beta.b5ff984",
     "three": "^0.180.0",
     "three-mesh-bvh": "^0.9.18",
     "zod": "^4.6.7"

@@ -671,3 +671,19 @@ body:not(.has-sel) #objPanel { display: none; }
   #topbar [data-cmd="library"], #topbar [data-cmd="help"] { display: none; }
   .menu-phone[data-cmd="help"] { display: flex; }
 }
+
+/* CAD-Körper und Flächen bearbeiten */
+.cad-row { display: flex; align-items: center; gap: 8px; padding: 8px 10px; margin: 6px 0 8px; border-radius: 9px; background: var(--accent-weak); }
+.cad-row > div { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.cad-row b { font-size: 12.5px; }
+.cad-row small { font-size: 11px; color: var(--muted); }
+.cad-row button { flex: none; font-size: 12px; padding: 6px 10px; }
+#facePanel .fsel { font-size: 13px; font-weight: 600; padding: 8px 10px; background: var(--soft); border-radius: 8px; margin: 6px 0 10px; }
+#facePanel .fgroup { display: flex; flex-direction: column; gap: 5px; padding: 8px 0; border-top: 1px solid var(--line); }
+#facePanel .fgroup > button { align-self: flex-start; }
+#facePanel .fgroup small { font-size: 11px; color: var(--muted); }
+#facePanel .fgroup .lf { margin: 0; }
+#facePanel button.on { background: var(--accent); color: #fff; border-color: var(--accent); }
+#facePanel button:disabled { opacity: .45; cursor: default; }
+.spin { display: inline-block; width: 11px; height: 11px; border: 2px solid var(--accent); border-right-color: transparent; border-radius: 50%; margin-right: 6px; vertical-align: -1px; animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }

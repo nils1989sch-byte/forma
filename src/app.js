@@ -8,6 +8,7 @@ import { platform, pdfHtml, isIOS } from './platform.js';
 import { createViewCube } from './viewcube.js';
 import { applyIcons, icon } from './uiicons.js';
 import { projects } from './projects.js';
+import { createCad, pack, unpack, b64 as B64 } from './cad.js';
 import { DRILL_PRESETS, drillObjects } from './drill.js';
 import { TEMPLATES } from './templates.js';
 import { initFeatures } from './features.js';
@@ -134,8 +135,10 @@ function restore(s) {
   rebuildBed();
   afterDocChange(true);
 }
-function undo() { if (hIndex > 0) { hIndex--; restore(history[hIndex]); } }
-function redo() { if (hIndex < history.length - 1) { hIndex++; restore(history[hIndex]); } }
+function undo() {
+  if (tool === 'faces') setTool('select'); if (hIndex > 0) { hIndex--; restore(history[hIndex]); } }
+function redo() {
+  if (tool === 'faces') setTool('select'); if (hIndex < history.length - 1) { hIndex++; restore(history[hIndex]); } }
 const isDirty = () => JSON.stringify(doc) !== savedState;
 function updateTitle() {
   const name = currentPath ? currentPath.split(/[\\/]/).pop() : (doc.sheet.title || 'Unbenannt');
@@ -1083,6 +1086,7 @@ canvas.parentElement.addEventListener('pointerdown', (e) => {
   if (tool === 'select') grab = !!(hoverHandle || pickObject(e));
   else if (tool === 'pull') grab = (pull.phase === 'ready' && onArrow(e)) || !!faceAt(e);
   else if (tool === 'place') grab = true;
+  else if (tool === 'faces') grab = false;
   controls.touches.ONE = grab ? null : THREE.TOUCH.ROTATE;
 }, true);
 for (const ev of ['pointerup', 'pointercancel']) window.addEventListener(ev, (e) => {
@@ -1109,6 +1113,7 @@ function showCtx(x, y) {
     const one = single();
     items = [
       it('duplicate', 'Duplizieren', () => COMMANDS.duplicate(), { key: 'Strg+D' }),
+      one?.cad ? it('sketch', 'Flächen bearbeiten', () => enterFaceMode(one)) : null,
       it('swap', allHole ? 'Zu Körper machen' : 'Zu Bohrung machen', () => $(`#holeSeg button[data-hole="${allHole ? 0 : 1}"]`)?.click(), { key: 'H' }),
       it('drop', 'Auf die Ebene legen', () => COMMANDS.drop(), { key: 'D' }),
       '-',
@@ -1217,6 +1222,7 @@ canvas.addEventListener('pointerdown', (e) => {
     lastTap = { t: now, x: e.clientX, y: e.clientY };
   }
   if (tool === 'place') { placeClick(e); return; }
+  if (tool === 'faces') { downInfo.face = true; return; }
   if (tool === 'drill') { drillClick(e); return; }
   if (tool === 'measure') { measureClick(e); return; }
   if (tool === 'pull') { pullDown(e); canvas.setPointerCapture(e.pointerId); return; }
@@ -1242,6 +1248,7 @@ canvas.addEventListener('pointerdown', (e) => {
 canvas.addEventListener('pointermove', (e) => {
   if (!drag) {
     if (tool === 'place') { placeHover(e); return; }
+    if (tool === 'faces') { faceHover(e); return; }
     if (tool === 'drill') { drillHover(e); return; }
     if (tool === 'measure') { measureHover(e); return; }
     if (tool === 'pull') { pullMove(e); return; }
@@ -1258,6 +1265,7 @@ canvas.addEventListener('pointermove', (e) => {
 });
 canvas.addEventListener('pointerup', (e) => {
   cursorTip(null);
+  if (tool === 'faces') { if (downInfo?.face && Math.hypot(e.clientX - downInfo.x, e.clientY - downInfo.y) < 5) faceClick(e); return; }
   if (tool === 'pull') { pullUp(e); return; }
   if (!drag) return;
   const d = drag;
@@ -1748,13 +1756,15 @@ function setTool(t) {
   $('#measPanel').hidden = t !== 'measure';
   $('#pullPanel').hidden = t !== 'pull';
   $('#placePanel').hidden = t !== 'place';
+  $('#facePanel').hidden = t !== 'faces';
+  if (t !== 'faces' && face.pick) leaveFaceMode();
   if (t !== 'place') { placeGhost.visible = false; place.key = null; }
   document.body.classList.toggle('tool-active', t !== 'select');
   if (t !== 'pull') pullReset(); else pullPanel();
   drillRing.visible = false;
   if (t !== 'measure') clearMeasure();
   else if (!resultMesh) { clearTimeout(recomputeTimer); recompute(); }
-  canvas.style.cursor = t === 'drill' || t === 'measure' || t === 'pull' || t === 'place' ? 'crosshair' : '';
+  canvas.style.cursor = t === 'drill' || t === 'measure' || t === 'pull' || t === 'place' ? 'crosshair' : t === 'faces' ? 'pointer' : '';
   requestRender();
 }
 
@@ -1969,6 +1979,11 @@ function renderInspector() {
   const s = single();
   const gid = selGroup();
   $('#objEmpty').hidden = objs.length > 0; $('#objForm').hidden = !objs.length; $('#objActs').hidden = !objs.length;
+  {
+    const c1 = objs.length === 1 && objs[0].cad ? objs[0] : null;
+    $('#cadRow').hidden = !c1;
+    if (c1) $('#cadInfo').textContent = c1.cad.faces ? `${c1.cad.faces.length} Flächen, aus ${c1.mesh?.src === 'iges' ? 'IGES' : 'STEP'}` : `aus ${c1.cad.ext === 'igs' ? 'IGES' : 'STEP'}, noch nicht geöffnet`;
+  }
   if (!objs.length) { $('#objTitle').textContent = 'Objekt'; return; }
   const multi = !s;
   $('#objTitle').textContent = s ? (memberFocus === s.id && s.groupId ? `Teil von „${doc.groups[s.groupId]?.name}“` : 'Objekt') : gid ? 'Gruppe' : `${selItems().length} Teile ausgewählt`;
@@ -2477,7 +2492,7 @@ function setSnap(v) { doc.snap = v; $('#snapSel').value = String(v); }
 
 const COMMANDS = {
   new: cmdNew, open: cmdOpen, save: () => cmdSave(false), 'save-as': () => cmdSave(true), undo, redo,
-  projects: () => showProjects(), 'get-windows': () => window.open('https://github.com/nils1989sch-byte/forma/releases/latest', '_blank'), 'export-forma': async () => { await platform.saveAs({ defaultName: `${baseName()}.forma`, filters: PROJECT_FILTER, data: JSON.stringify(doc, null, 1), mime: 'application/json' }); }, 'open-file': () => openFromFile(),
+  projects: () => showProjects(), 'export-step': () => exportStep(), 'face-edit': () => { const o = single(); if (o?.cad) enterFaceMode(o); else toast('Erst ein importiertes STEP-Teil auswählen.'); }, 'get-windows': () => window.open('https://github.com/nils1989sch-byte/forma/releases/latest', '_blank'), 'export-forma': async () => { await platform.saveAs({ defaultName: `${baseName()}.forma`, filters: PROJECT_FILTER, data: JSON.stringify(doc, null, 1), mime: 'application/json' }); }, 'open-file': () => openFromFile(),
   'export-stl': () => cmdExport('stl'), slicer: () => cmdExport('slicer'), 'export-pdf': () => cmdExport('pdf'),
   'export-svg': () => cmdExport('svg'), 'export-dxf': () => cmdExport('dxf'), 'sheet-fit': fitSheet,
   drop: dropSelection, duplicate: () => duplicateSelection(10), delete: deleteSelection, group: groupSelection, ungroup: ungroupSelection, help: showHelp,
@@ -2582,6 +2597,205 @@ window.addEventListener('keydown', (e) => {
   }
   e.preventDefault();
 });
+
+// ================================================================ CAD-Kern: Flächen bearbeiten (STEP/IGES)
+const cad = createCad();
+const face = { oid: null, wid: null, gen: -1, ver: -1, sel: new Set(), hover: -1, busy: false, holeMode: false, pick: null, hi: null, lastPt: null };
+const faceObj = () => doc.objects.find((o) => o.id === face.oid);
+function cadToWorld(o) {
+  const k = o.size.map((v, i) => v / o.mesh.size0[i]);
+  const org = o.cad.origin || [0, 0, 0];
+  return objectMatrix(o).multiply(new M4().makeScale(k[0], k[1], k[2])).multiply(new M4().makeTranslation(-org[0], -org[1], -org[2]));
+}
+async function cadEnsure(o) {
+  if (face.wid && face.gen === cad.generation && face.oid === o.id && face.ver === (o.cad.ver || 0)) return face.wid;
+  await cad.boot();
+  let res;
+  if (o.cad.brep) res = await cad.call('load', { name: 'teil.bbrep', bytes: unpack(o.cad.brep) });
+  else {
+    const f = doc.files?.[o.cad.file]; if (!f) throw new Error('Die Original-Datei fehlt im Projekt. Bitte die STEP-Datei neu importieren.');
+    res = await cad.call('load', { name: 'teil.' + (o.cad.ext || 'stp'), bytes: unpack(f), match: o.cad.match });
+  }
+  cadApply(o, res, false);
+  return face.wid;
+}
+function cadApply(o, res, edit) {
+  const bb = res.bbox; const nc = [(bb[0] + bb[3]) / 2, (bb[1] + bb[4]) / 2, (bb[2] + bb[5]) / 2];
+  const old = o.cad.origin || nc;
+  const k = o.mesh?.size0 ? o.size.map((v, i) => v / o.mesh.size0[i]) : [1, 1, 1];
+  // Mitte wandert mit, damit das Teil an seinem Platz bleibt
+  const d = new V3((nc[0] - old[0]) * k[0], (nc[1] - old[1]) * k[1], (nc[2] - old[2]) * k[2]).applyMatrix3(new THREE.Matrix3().setFromMatrix4(objectMatrix(o)));
+  o.pos = [r3(o.pos[0] + d.x), r3(o.pos[1] + d.y), r3(o.pos[2] + d.z)];
+  const P = res.mesh.pos; const pos = new Float32Array(P.length);
+  for (let i = 0; i < P.length; i += 3) { pos[i] = P[i] - nc[0]; pos[i + 1] = P[i + 1] - nc[1]; pos[i + 2] = P[i + 2] - nc[2]; }
+  const size0 = [bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2]].map((v) => Math.max(0.001, v));
+  const cyl = res.mesh.faces.filter((f) => f.type === 'cyl').map((f) => {
+    const t = (f.c[0] - f.o[0]) * f.d[0] + (f.c[1] - f.o[1]) * f.d[1] + (f.c[2] - f.o[2]) * f.d[2];
+    return { type: 'cyl', c: [f.o[0] + f.d[0] * t - nc[0], f.o[1] + f.d[1] * t - nc[1], f.o[2] + f.d[2] * t - nc[2]], a: f.d, r: f.r, h: r3(f.area / (2 * Math.PI * f.r)), hole: f.hole };
+  });
+  o.mesh = { pos: B64.enc(new Uint8Array(pos.buffer)), idx: B64.enc(new Uint8Array(res.mesh.idx.buffer)), size0, src: o.mesh?.src || 'step', faces: cyl, hash: `c${Date.now().toString(36)}${res.mesh.idx.length}` };
+  o.size = size0.map((v, i) => r3(v * k[i]));
+  o.cad = { brep: pack(res.brep), origin: nc, ext: 'bbrep', fid: B64.enc(new Uint8Array(res.mesh.fid.buffer)), faces: res.mesh.faces, ver: (o.cad.ver || 0) + 1, vol: res.volume };
+  face.wid = res.id; face.gen = cad.generation; face.ver = o.cad.ver; face.oid = o.id;
+  if (edit) afterDocChange(); else { syncScene(); scheduleRecompute(); }
+  facePickBuild(o);
+}
+function facePickBuild(o) {
+  if (face.pick) { overlay.remove(face.pick); face.pick.geometry.dispose(); }
+  if (face.hi) { overlay.remove(face.hi); face.hi.geometry.dispose(); face.hi = null; }
+  const pb = B64.dec(o.mesh.pos), ib = B64.dec(o.mesh.idx);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pb.buffer, pb.byteOffset, pb.byteLength / 4), 3));
+  g.setIndex(new THREE.BufferAttribute(new Uint32Array(ib.buffer, ib.byteOffset, ib.byteLength / 4), 1));
+  const k = o.size.map((v, i) => v / o.mesh.size0[i]);
+  face.pick = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide }));
+  face.pick.matrixAutoUpdate = false; face.pick.matrix.copy(objectMatrix(o).multiply(new M4().makeScale(k[0], k[1], k[2])));
+  overlay.add(face.pick);
+  const fb = B64.dec(o.cad.fid); face.fid = new Uint16Array(fb.buffer, fb.byteOffset, fb.byteLength / 2);
+  faceHighlight();
+}
+function faceHighlight() {
+  const o = faceObj(); if (!o || !face.pick) return;
+  if (face.hi) { overlay.remove(face.hi); face.hi.geometry.dispose(); face.hi = null; }
+  const want = new Set(face.sel); if (face.hover >= 0) want.add(face.hover);
+  if (!want.size) { requestRender(); return; }
+  const src = face.pick.geometry; const idx = src.index.array, P = src.attributes.position.array;
+  const pos = [], col = [];
+  for (let t = 0; t < face.fid.length; t++) {
+    const f = face.fid[t]; if (!want.has(f)) continue;
+    const c = face.sel.has(f) ? [0.18, 0.44, 0.88] : [0.95, 0.6, 0.15];
+    for (let j = 0; j < 3; j++) { const v = idx[t * 3 + j] * 3; pos.push(P[v], P[v + 1], P[v + 2]); col.push(...c); }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  face.hi = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.55, depthTest: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide }));
+  face.hi.matrixAutoUpdate = false; face.hi.matrix.copy(face.pick.matrix); face.hi.renderOrder = 7;
+  overlay.add(face.hi); requestRender();
+}
+function faceAtPointer(e) {
+  if (!face.pick) return null;
+  const hit = rayFrom(e).intersectObject(face.pick, false)[0];
+  if (!hit) return null;
+  return { f: face.fid[hit.faceIndex], point: hit.point };
+}
+function faceLabel(f) {
+  if (!f) return '';
+  const n = (v) => fmt(r2(v));
+  switch (f.type) {
+    case 'plane': return `Ebene Fläche, ${n(f.area)} mm²`;
+    case 'cyl': return f.hole ? `Bohrung Ø ${n(f.r * 2)} mm` : `Zylinder Ø ${n(f.r * 2)} mm`;
+    case 'cone': return f.hole ? `Senkung (Kegel ${n(f.angle * 2)}°)` : `Kegel ${n(f.angle * 2)}°`;
+    case 'torus': return `Rundung R ${n(f.r)} mm`;
+    case 'sphere': return `Kugelfläche R ${n(f.r)} mm`;
+    default: return 'Freiformfläche';
+  }
+}
+// Bohrung als Ganzes: alle Zylinder, Kegel und Rundungen auf derselben Achse
+function holeGroup(i) {
+  const F = faceObj().cad.faces; const a = F[i];
+  if (!a || !['cyl', 'cone'].includes(a.type) || !a.hole) return [i];
+  const on = (b) => {
+    if (!b.d || !b.o || !['cyl', 'cone', 'torus'].includes(b.type)) return false;
+    const dot = Math.abs(b.d[0] * a.d[0] + b.d[1] * a.d[1] + b.d[2] * a.d[2]); if (dot < 0.9999) return false;
+    const v = [b.o[0] - a.o[0], b.o[1] - a.o[1], b.o[2] - a.o[2]];
+    const t = v[0] * a.d[0] + v[1] * a.d[1] + v[2] * a.d[2];
+    return Math.hypot(v[0] - a.d[0] * t, v[1] - a.d[1] * t, v[2] - a.d[2] * t) < 1e-3 && (b.type === 'torus' || b.hole);
+  };
+  return F.filter(on).map((b) => b.i);
+}
+async function enterFaceMode(o) {
+  if (!o?.cad) return;
+  setTool('faces');
+  face.oid = o.id; face.sel.clear(); face.hover = -1; face.holeMode = false;
+  renderFacePanel(cad.ready ? 'Teil wird geöffnet …' : 'CAD-Kern wird geladen (einmalig gut 50 MB, danach sofort) …');
+  try { await cadEnsure(o); renderFacePanel(); }
+  catch (e) { renderFacePanel(); toast(e.message); }
+}
+function leaveFaceMode() {
+  if (face.pick) { overlay.remove(face.pick); face.pick = null; }
+  if (face.hi) { overlay.remove(face.hi); face.hi = null; }
+  face.sel.clear(); face.hover = -1; requestRender();
+}
+async function faceOp(kind, args, label) {
+  const o = faceObj(); if (!o || face.busy) return;
+  face.busy = true; renderFacePanel(label + ' …');
+  try {
+    const id = await cadEnsure(o);
+    const res = await cad.call('op', { id, kind, args });
+    face.sel.clear(); face.hover = -1;
+    cadApply(o, res, true);
+    toast(`${label}: fertig`);
+  } catch (e) { toast(e.message); }
+  face.busy = false; renderFacePanel();
+}
+function renderFacePanel(busyText) {
+  const el = $('#facePanel'); const o = faceObj();
+  if (!o) { el.innerHTML = ''; return; }
+  const F = o.cad.faces || [];
+  const sel = [...face.sel].map((i) => F[i]).filter(Boolean);
+  const one = sel.length === 1 ? sel[0] : null;
+  const cyls = sel.filter((f) => f.type === 'cyl');
+  const hole = cyls.find((f) => f.hole) || cyls[0];
+  const summary = !sel.length ? 'Noch nichts gewählt.' : sel.length === 1 ? faceLabel(one) : (() => { const h = sel.find((f) => f.hole && f.type === 'cyl'); return h && sel.every((f) => ['cyl', 'cone', 'torus'].includes(f.type)) ? `Bohrung Ø ${fmt(r2(h.r * 2))} mm, ${sel.length} Flächen` : `${sel.length} Flächen`; })();
+  const dis = (c) => (c && !busyText ? '' : 'disabled');
+  el.innerHTML = `<h3>Flächen bearbeiten</h3>
+    <p class="hint">${busyText ? `<span class="spin"></span>${busyText}` : 'Fläche anklicken, mit Umschalt mehrere. Eine Bohrung wählt sich als Ganzes, mit Alt nur die eine Fläche.'}</p>
+    <div class="fsel">${summary}</div>
+    <div class="fgroup"><button id="fRemove" ${dis(sel.length)} title="Gewählte Flächen entfernen, die Nachbarflächen schließen die Lücke">Entfernen</button><small>Bohrung, Senkung oder Rundung weg</small></div>
+    <div class="fgroup"><label class="lf">Verschieben<span class="unit"><input id="fDist" inputmode="decimal" value="1"><i>mm</i></span></label><button id="fMove" ${dis(one && one.type === 'plane')}>Ziehen</button><small>Ebene Fläche, minus drückt hinein</small></div>
+    <div class="fgroup"><label class="lf">Durchmesser<span class="unit"><input id="fDia" inputmode="decimal" value="${hole ? fmt(r2(hole.r * 2)) : ''}"><i>mm</i></span></label><button id="fDiaGo" ${dis(hole)}>Ändern</button></div>
+    <div class="fgroup"><label class="lf">Kanten<span class="unit"><input id="fR" inputmode="decimal" value="0,5"><i>mm</i></span></label><div class="row2"><button id="fFillet" ${dis(sel.length)}>Runden</button><button id="fChamfer" ${dis(sel.length)}>Fasen</button></div><small>${sel.length === 2 ? 'Die Kante zwischen den beiden Flächen' : 'Alle Kanten der gewählten Fläche'}</small></div>
+    <div class="fgroup"><label class="lf">Neue Bohrung<span class="unit"><input id="fHd" inputmode="decimal" value="3"><i>Ø</i></span></label><label class="lf">Tiefe<span class="unit"><input id="fHt" inputmode="decimal" value="0"><i>mm</i></span></label><button id="fHole" class="${face.holeMode ? 'on' : ''}" ${busyText ? 'disabled' : ''}>${face.holeMode ? 'Klick auf eine ebene Fläche …' : 'Bohrung setzen'}</button><small>Tiefe 0 heißt durchgehend</small></div>
+    <div class="sheet-tools"><button id="fStep">STEP exportieren</button><button id="fDone" class="primary">Fertig</button></div>`;
+  const num = (id) => parseNum($(id).value);
+  el.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => e.stopPropagation()));
+  $('#fRemove').onclick = () => faceOp('remove', { faces: [...face.sel] }, 'Entfernen');
+  $('#fMove').onclick = () => { const d = num('#fDist'); if (d) faceOp('move', { face: one.i, dist: d }, 'Verschieben'); };
+  $('#fDiaGo').onclick = () => { const d = num('#fDia'); if (d > 0) faceOp('diameter', { faces: [...face.sel], d }, `Ø ${fmt(d)} mm`); };
+  $('#fFillet').onclick = () => { const r = num('#fR'); if (r > 0) faceOp('fillet', { faces: [...face.sel], r }, 'Runden'); };
+  $('#fChamfer').onclick = () => { const r = num('#fR'); if (r > 0) faceOp('fillet', { faces: [...face.sel], r, chamfer: true }, 'Fasen'); };
+  $('#fHole').onclick = () => { face.holeMode = !face.holeMode; renderFacePanel(); };
+  $('#fStep').onclick = () => exportStep([o]);
+  $('#fDone').onclick = () => setTool('select');
+}
+function faceHover(e) {
+  if (face.busy) return;
+  const h = faceAtPointer(e); const f = h ? h.f : -1;
+  if (f !== face.hover) { face.hover = f; faceHighlight(); }
+  const o = faceObj();
+  if (h && o) cursorTip(e, face.holeMode ? (o.cad.faces[f]?.type === 'plane' ? 'Hier bohren' : 'Nur auf ebenen Flächen') : faceLabel(o.cad.faces[f])); else cursorTip(null);
+}
+function faceClick(e) {
+  if (face.busy) return;
+  const h = faceAtPointer(e);
+  const o = faceObj();
+  if (face.holeMode) {
+    if (!h || o.cad.faces[h.f]?.type !== 'plane') { toast('Bitte auf eine ebene Fläche klicken.'); return; }
+    const inv = cadToWorld(o).invert(); const p = h.point.clone().applyMatrix4(inv);
+    face.holeMode = false;
+    faceOp('hole', { face: h.f, at: [p.x, p.y, p.z], d: parseNum($('#fHd').value) || 3, depth: parseNum($('#fHt').value) || 0 }, 'Bohrung');
+    return;
+  }
+  if (!h) { if (!e.shiftKey) { face.sel.clear(); faceHighlight(); renderFacePanel(); } return; }
+  const grp = e.altKey ? [h.f] : holeGroup(h.f);
+  if (e.shiftKey || multiMode) { const all = grp.every((i) => face.sel.has(i)); for (const i of grp) all ? face.sel.delete(i) : face.sel.add(i); }
+  else { face.sel.clear(); grp.forEach((i) => face.sel.add(i)); }
+  faceHighlight(); renderFacePanel();
+}
+async function exportStep(list) {
+  const objs = (list || selected()).filter((o) => o.cad);
+  const use = objs.length ? objs : doc.objects.filter((o) => o.cad && !o.hidden);
+  if (!use.length) { toast('STEP geht für importierte STEP- oder IGES-Teile. Für eigene Körper gibt es STL und 3MF.'); return; }
+  const o = use[0];
+  toast(cad.ready ? 'STEP wird geschrieben …' : 'CAD-Kern wird geladen …');
+  try {
+    const id = await cadEnsure(o);
+    const res = await cad.call('step', { id, name: o.name, matrix: cadToWorld(o).elements });
+    await platform.saveAs({ defaultName: `${o.name}.stp`, filters: [{ name: 'STEP', extensions: ['stp', 'step'] }], data: res.bytes, mime: 'application/step' });
+    if (use.length > 1) toast('Exportiert wurde das erste ausgewählte Teil. Für weitere Teile bitte einzeln exportieren.');
+  } catch (e) { toast(e.message); }
+}
+$('#btnFaceEdit').addEventListener('click', () => enterFaceMode(single()));
 
 // ================================================================ Werte am Mauszeiger
 function cursorTip(e, text) {
@@ -3067,21 +3281,19 @@ async function apiCall(tool, args, quiet = false) {
 
 // ================================================================ Neu in dieser Version
 const WHATS_NEW = [
-  ['Neuer Aufbau', 'Oben wechselst du zwischen Modell, Geteilt, Zeichnung und Prüfen. Die Werkzeuge sitzen in einer schmalen Leiste links in der Ansicht, Körper, Werkzeuge und Bauteile klappen daneben auf.'],
-  ['Erst Werkzeug, dann klicken', 'Wählst du einen Körper, stehen rechts seine Maße. Ein Klick auf die Arbeitsebene oder eine Fläche setzt ihn genau dort hin.'],
-  ['Rechts nur, was gerade zählt', 'Mit Auswahl zeigt die rechte Seite das Teil, ohne Auswahl die Projektdaten, bei einem Werkzeug dessen Einstellungen.'],
-  ['Werte am Mauszeiger', 'Beim Verschieben, Drehen und Ziehen an Griffen steht das Maß direkt neben der Maus.'],
-  ['Befehlszeile', 'Unten tippst du Befehle wie „Zylinder“ oder „Spiegeln“. Alles andere geht an den Assistenten.'],
-  ['Prüfen', 'Eine eigene Seite mit Kennzahlen, Teileliste und Prüfliste.'],
+  ['STEP-Teile richtig bearbeiten', 'Importierte STEP- und IGES-Teile haben rechts den Knopf „Flächen bearbeiten“. Dann klickst du einzelne Flächen an, wie in Fusion oder Inventor.'],
+  ['Bohrungen und Senkungen', 'Ein Klick wählt die ganze Bohrung samt Senkung. Du kannst sie entfernen oder den Durchmesser ändern, das Loch schließt sich sauber.'],
+  ['Flächen ziehen, Kanten runden', 'Ebene Flächen schiebst du um ein Maß nach außen oder innen. Kanten einer Fläche bekommen eine Rundung oder Fase.'],
+  ['Neue Bohrung und STEP-Export', 'Bohrungen setzt du per Klick auf eine Fläche. Das Ergebnis speicherst du wieder als STEP für Kollegen mit Fusion oder Inventor.'],
 ];
 function showWhatsNew() {
   const v = window.formwerkNative?.version ? null : null;
-  const cur = '1.14.0';
+  const cur = '1.15.0';
   if (readLS('forma.seenVersion', '') === cur) return;
   writeLS('forma.seenVersion', cur);
   if (!doc.objects.length && !readLS('forma.everUsed', false)) { writeLS('forma.everUsed', true); return; }
   writeLS('forma.everUsed', true);
-  setTimeout(() => openModal(`<h2>Neu in Forma ${cur}</h2><p class="sub">Halte die Maus über ein Werkzeug, dann zeigt ein kurzes Video, wie es geht.</p>
+  setTimeout(() => openModal(`<h2>Neu in Forma ${cur}</h2><p class="sub">Beim ersten Öffnen eines STEP-Teils lädt Forma den CAD-Kern nach (gut 50 MB), danach geht es sofort.</p>
     <div class="wn">${WHATS_NEW.map(([t, d]) => `<div><b>${t}</b><p>${d}</p></div>`).join('')}</div>
     <div class="close-row"><button data-close class="primary">Los geht's</button></div>`), 600);
 }
@@ -3105,6 +3317,12 @@ async function importFile(name, buf) {
   const objects = [];
   let tris = 0;
   const base = name.replace(/\.[^.]+$/, '');
+  let fileRef = null;
+  if (kind === 'step' || kind === 'iges') {
+    doc.files = doc.files || {};
+    fileRef = 'f' + Date.now().toString(36);
+    doc.files[fileRef] = pack(new Uint8Array(buf instanceof ArrayBuffer ? buf : buf.buffer ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) : buf));
+  }
   parts.forEach((p, k) => {
     const b = new THREE.Box3();
     for (let i = 0; i < p.pos.length; i += 3) b.expandByPoint(new V3(p.pos[i], p.pos[i + 1], p.pos[i + 2]));
@@ -3119,13 +3337,14 @@ async function importFile(name, buf) {
       size: size0.map(r3), pos: [c.x - gb.getCenter(new V3()).x, c.y - gb.getCenter(new V3()).y, c.z], rot: [0, 0, 0],
       color: COLORS[(doc.nextId + k) % COLORS.length], groupId: parts.length > 1 ? 'G1' : undefined,
       mesh: { pos: b64FromBytes(new Uint8Array(pos.buffer)), idx: b64FromBytes(new Uint8Array(p.idx.buffer, p.idx.byteOffset, p.idx.byteLength)), size0, src: kind, faces, hash: `m${Date.now().toString(36)}${k}${p.idx.length}` },
+      cad: fileRef ? { file: fileRef, ext: kind === 'iges' ? 'igs' : 'stp', origin: [c.x, c.y, c.z], match: { c: [c.x, c.y, c.z], size: [sz.x, sz.y, sz.z] } } : undefined,
     });
   });
   insertObjects({ objects, groups: parts.length > 1 ? { G1: { name: base, hole: false } } : {} });
   const holes = objects.reduce((n, o) => n + o.mesh.faces.filter((f) => f.type === 'cyl' && f.hole).length, 0);
   const broken = objects.filter((o) => meshState.get(o.mesh.hash) === 'hull').length;
   let msg = `${base} importiert: ${parts.length} Teil${parts.length > 1 ? 'e' : ''}, ${tris.toLocaleString('de-DE')} Dreiecke`;
-  if (kind === 'step' || kind === 'iges') msg += holes ? `, ${holes} Bohrungen erkannt` : '';
+  if (kind === 'step' || kind === 'iges') msg += (holes ? `, ${holes} Bohrungen erkannt` : '') + '. Mit „Flächen bearbeiten“ änderst du es wie in einem CAD-Programm';
   if (broken) msg += `. ${broken} Netz${broken > 1 ? 'e sind' : ' ist'} nicht geschlossen, Forma rechnet dort mit der Hülle.`;
   if (tris > 400000) msg += ' Sehr feines Netz, Rechnen kann dauern.';
   toast(msg);
@@ -4018,6 +4237,7 @@ $('#dimList').addEventListener('click', (e) => {
 
 // Für Tests und Konsole
 window.formwerk = {
+  _face: { face, faceOp, exportStep },
   THREE,   get alignVisible() { return alignLines.visible; }, get doc() { return doc; }, get dragType() { return drag?.type || null; }, get sel() { return [...selIds]; }, get edgeState() { return { hoverEdge, edgeSel }; }, pickEdge, hitHandle, addShape, setSelection, setView, setLayout, recompute, applyField,
   undo, redo, ensureDrawing, loadDoc, loadTemplate, groupSelection, ungroupSelection, alignSelection, setTool, transformSelection,
   handles, selectionFrame, camera, canvas, api: { call: apiCall }, get F() { return F; }, insertObjects, captureView, setVar, setSheetPick, get drawing() { return drawing; }, get result() { return result; }, controls, requestRender,
