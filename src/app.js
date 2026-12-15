@@ -2716,12 +2716,12 @@ function leaveFaceMode() {
   if (face.hi) { overlay.remove(face.hi); face.hi = null; }
   face.sel.clear(); face.hover = -1; requestRender();
 }
-async function faceOp(kind, args, label) {
+async function faceOp(kind, args, label, ms) {
   const o = faceObj(); if (!o || face.busy) return;
-  face.busy = true; renderFacePanel(label + ' …');
+  face.busy = true; renderFacePanel(label + (ms > 60000 ? ' … das kann eine Minute dauern' : ' …'));
   try {
     const id = await cadEnsure(o);
-    const res = await cad.call('op', { id, kind, args });
+    const res = await cad.call('op', { id, kind, args }, ms);
     face.sel.clear(); face.hover = -1;
     cadApply(o, res, true);
     toast(`${label}: fertig`);
@@ -2743,6 +2743,7 @@ function renderFacePanel(busyText) {
     <div class="fsel">${summary}</div>
     <div class="fgroup"><button id="fRemove" ${dis(sel.length)} title="Gewählte Flächen entfernen, die Nachbarflächen schließen die Lücke">Entfernen</button><small>Bohrung, Senkung oder Rundung weg</small></div>
     <div class="fgroup"><label class="lf">Verschieben<span class="unit"><input id="fDist" inputmode="decimal" value="1"><i>mm</i></span></label><button id="fMove" ${dis(one && one.type === 'plane')}>Ziehen</button><small>Ebene Fläche, minus drückt hinein</small></div>
+    <div class="fgroup"><button id="fStraight" ${dis(one && one.type === 'plane')} title="Eine schräg zulaufende Seite so drehen, dass sie mit der geraden Fläche darüber fluchtet">Schräge gerade ziehen</button><small>Schräge Seitenfläche wählen. Beide Seiten werden bis unten in eine Flucht gebracht, die Spitze bleibt.</small></div>
     <div class="fgroup"><label class="lf">Durchmesser<span class="unit"><input id="fDia" inputmode="decimal" value="${hole ? fmt(r2(hole.r * 2)) : ''}"><i>mm</i></span></label><button id="fDiaGo" ${dis(hole)}>Ändern</button></div>
     <div class="fgroup"><label class="lf">Kanten<span class="unit"><input id="fR" inputmode="decimal" value="0,5"><i>mm</i></span></label><div class="row2"><button id="fFillet" ${dis(sel.length)}>Runden</button><button id="fChamfer" ${dis(sel.length)}>Fasen</button></div><small>${sel.length === 2 ? 'Die Kante zwischen den beiden Flächen' : 'Alle Kanten der gewählten Fläche'}</small></div>
     <div class="fgroup"><label class="lf">Neue Bohrung<span class="unit"><input id="fHd" inputmode="decimal" value="3"><i>Ø</i></span></label><label class="lf">Tiefe<span class="unit"><input id="fHt" inputmode="decimal" value="0"><i>mm</i></span></label><button id="fHole" class="${face.holeMode ? 'on' : ''}" ${busyText ? 'disabled' : ''}>${face.holeMode ? 'Klick auf eine ebene Fläche …' : 'Bohrung setzen'}</button><small>Tiefe 0 heißt durchgehend</small></div>
@@ -2751,6 +2752,7 @@ function renderFacePanel(busyText) {
   el.querySelectorAll('input').forEach((i) => i.addEventListener('keydown', (e) => e.stopPropagation()));
   $('#fRemove').onclick = () => faceOp('remove', { faces: [...face.sel] }, 'Entfernen');
   $('#fMove').onclick = () => { const d = num('#fDist'); if (d) faceOp('move', { face: one.i, dist: d }, 'Verschieben'); };
+  $('#fStraight').onclick = () => faceOp('straighten', { face: one.i }, 'Gerade ziehen', 240000);
   $('#fDiaGo').onclick = () => { const d = num('#fDia'); if (d > 0) faceOp('diameter', { faces: [...face.sel], d }, `Ø ${fmt(d)} mm`); };
   $('#fFillet').onclick = () => { const r = num('#fR'); if (r > 0) faceOp('fillet', { faces: [...face.sel], r }, 'Runden'); };
   $('#fChamfer').onclick = () => { const r = num('#fR'); if (r > 0) faceOp('fillet', { faces: [...face.sel], r, chamfer: true }, 'Fasen'); };
@@ -3281,14 +3283,13 @@ async function apiCall(tool, args, quiet = false) {
 
 // ================================================================ Neu in dieser Version
 const WHATS_NEW = [
-  ['STEP-Teile richtig bearbeiten', 'Importierte STEP- und IGES-Teile haben rechts den Knopf „Flächen bearbeiten“. Dann klickst du einzelne Flächen an, wie in Fusion oder Inventor.'],
-  ['Bohrungen und Senkungen', 'Ein Klick wählt die ganze Bohrung samt Senkung. Du kannst sie entfernen oder den Durchmesser ändern, das Loch schließt sich sauber.'],
-  ['Flächen ziehen, Kanten runden', 'Ebene Flächen schiebst du um ein Maß nach außen oder innen. Kanten einer Fläche bekommen eine Rundung oder Fase.'],
-  ['Neue Bohrung und STEP-Export', 'Bohrungen setzt du per Klick auf eine Fläche. Das Ergebnis speicherst du wieder als STEP für Kollegen mit Fusion oder Inventor.'],
+  ['Schräge gerade ziehen', 'Läuft eine Seite eines STEP-Teils schräg zu, wählst du sie unter „Flächen bearbeiten“ an und drückst „Schräge gerade ziehen“. Forma bringt beide Seiten bis unten in eine Flucht mit dem geraden Stück darüber, die Spitze bleibt.'],
+  ['Netze werden repariert', 'Fast geschlossene STL- und STEP-Netze flickt Forma jetzt selbst. Vorher hat es dort nur mit der Hülle gerechnet.'],
+  ['STEP-Teile bearbeiten', 'Flächen entfernen, ziehen, Bohrungen ändern, Kanten runden und als STEP speichern, wie in 1.15.0.'],
 ];
 function showWhatsNew() {
   const v = window.formwerkNative?.version ? null : null;
-  const cur = '1.15.0';
+  const cur = '1.15.1';
   if (readLS('forma.seenVersion', '') === cur) return;
   writeLS('forma.seenVersion', cur);
   if (!doc.objects.length && !readLS('forma.everUsed', false)) { writeLS('forma.everUsed', true); return; }

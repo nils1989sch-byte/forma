@@ -1,3 +1,4 @@
+import { repairMesh } from './meshrepair.js';
 // Geometrie-Kern: Grundkörper und Boolesche Operationen über manifold-3d (WASM).
 // Alle Maße in Millimeter, Z zeigt nach oben.
 import Module from 'manifold-3d';
@@ -296,10 +297,20 @@ function meshShape(o, t) {
     if (man.isEmpty() || man.status() !== 'NoError') throw new Error('kaputt');
     meshState.set(m.hash, 'ok');
   } catch (e) {
-    // nicht geschlossenes Netz: geschlossene Hülle als Ersatz, damit Bohrungen und Verbinden gehen
-    const pts = []; for (let i = 0; i < d.pos.length; i += 3) pts.push([d.pos[i], d.pos[i + 1], d.pos[i + 2]]);
-    man = t(M.hull(pts));
-    meshState.set(m.hash, 'hull');
+    // fast geschlossen? Punkte verschweißen, T-Stöße auftrennen, kleine Löcher füllen
+    try {
+      const r = repairMesh(d.pos, d.idx);
+      const mesh = new MeshCls({ numProp: 3, vertProperties: r.pos, triVerts: r.idx });
+      mesh.merge();
+      man = t(new M(mesh));
+      if (man.isEmpty() || man.status() !== 'NoError') throw new Error('kaputt');
+      meshState.set(m.hash, 'ok');
+    } catch (e2) {
+      // nicht geschlossenes Netz: geschlossene Hülle als Ersatz, damit Bohrungen und Verbinden gehen
+      const pts = []; for (let i = 0; i < d.pos.length; i += 3) pts.push([d.pos[i], d.pos[i + 1], d.pos[i + 2]]);
+      man = t(M.hull(pts));
+      meshState.set(m.hash, 'hull');
+    }
   }
   const s0 = m.size0;
   return t(man.scale([o.size[0] / s0[0], o.size[1] / s0[1], o.size[2] / s0[2]]));

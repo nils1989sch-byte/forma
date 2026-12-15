@@ -1,6 +1,6 @@
 {
   "name": "forma",
-  "version": "1.15.0",
+  "version": "1.15.1",
   "description": "Forma – einfaches CAD für den 3D-Druck mit automatischer technischer Zeichnung",
   "main": "dist/main.cjs",
   "private": true,

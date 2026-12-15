@@ -94,8 +94,15 @@ export function createKernel(oc) {
   function triangulate(shape, quality = 1) {
     const box = bbox(shape);
     const diag = Math.hypot(box[3] - box[0], box[4] - box[1], box[5] - box[2]) || 1;
-    new oc.BRepMesh_IncrementalMesh_2(shape, Math.max(0.005, diag * 0.0008 / quality), false, 0.25 / quality, false);
-    const faces = faceList(shape);
+    let faces = faceList(shape);
+    // vernetzen; wenn Flächen leer bleiben, mit anderen Werten noch einmal
+    const tries = [[1, 0.25], [0.5, 0.2], [2, 0.35], [0.25, 0.15]];
+    for (let k = 0; k < tries.length; k++) {
+      if (k) oc.BRepTools.Clean(shape, true);
+      new oc.BRepMesh_IncrementalMesh_2(shape, Math.max(0.003, diag * 0.0008 * tries[k][0] / quality), false, tries[k][1] / quality, false);
+      const missing = faces.filter((f) => oc.BRep_Tool.Triangulation(f, new oc.TopLoc_Location_1(), 0).IsNull()).length;
+      if (!missing) break;
+    }
     const pos = [], idx = [], fid = [];
     faces.forEach((f, fi) => {
       const loc = new oc.TopLoc_Location_1();
@@ -184,6 +191,163 @@ export function createKernel(oc) {
     return df.Shape();
   }
 
+  // ---------- Schräge Seite gerade ziehen ----------
+  const vdot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const vcross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const vnorm = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+  const mkBox = (x0, y0, z0, x1, y1, z1) => new oc.BRepPrimAPI_MakeBox_4(new oc.gp_Pnt_3(x0, y0, z0), new oc.gp_Pnt_3(x1, y1, z1)).Shape();
+  const common = (a, b) => { const o = new oc.BRepAlgoAPI_Common_3(a, b, PR(oc)); o.Build(PR(oc)); if (!o.IsDone()) throw new Error('Schnitt ging nicht'); return o.Shape(); };
+  const gtrans = (sh, m) => { const g = new oc.gp_GTrsf_1(); for (let i = 0; i < 3; i++) { for (let j = 0; j < 3; j++) g.SetValue(i + 1, j + 1, m[i][j]); g.SetValue(i + 1, 4, m[i][3]); } return new oc.BRepBuilderAPI_GTransform_2(sh, g, true).Shape(); };
+  // Ausdehnung einer Form im Netz (genauer als die BRep-Box)
+  function meshBox(sh) {
+    new oc.BRepMesh_IncrementalMesh_2(sh, 0.02, false, 0.2, false);
+    const b = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+    for (const f of faceList(sh)) {
+      const loc = new oc.TopLoc_Location_1(); const hh = oc.BRep_Tool.Triangulation(f, loc, 0); if (hh.IsNull()) continue;
+      const tri = hh.get(), trf = loc.Transformation();
+      for (let k = 1; k <= tri.NbNodes(); k++) { const p = tri.Node(k).Transformed(trf); const q = [p.X(), p.Y(), p.Z()]; for (let j = 0; j < 3; j++) { if (q[j] < b[j]) b[j] = q[j]; if (q[j] > b[j + 3]) b[j + 3] = q[j]; } }
+    }
+    return isFinite(b[0]) ? b : null;
+  }
+  const sharesEdge = (f1, f2) => { const e2 = edgeList(f2); return edgeList(f1).some((e) => e2.some((x) => x.IsSame(e))); };
+  function outerSolid(sh) {
+    const shells = []; const ex = new oc.TopExp_Explorer_2(sh, oc.TopAbs_ShapeEnum.TopAbs_SHELL, oc.TopAbs_ShapeEnum.TopAbs_SHAPE);
+    for (; ex.More(); ex.Next()) shells.push(oc.TopoDS.Shell_1(ex.Current()));
+    if (shells.length < 2) return sh;
+    let best = null, bv = -1;
+    for (const s of shells) { const so = new oc.BRepBuilderAPI_MakeSolid_3(s).Solid(); const v = Math.abs(volume(so)); if (v > bv) { bv = v; best = so; } }
+    return best;
+  }
+  function straighten(shape, faceIdx, depth = 0) {
+    const all = faceList(shape); const inf = all.map((f, i) => faceInfo(f, i));
+    const T = inf[faceIdx];
+    if (!T || T.type !== 'plane') throw new Error('Bitte die schräge, ebene Seitenfläche wählen.');
+    // Bezugsfläche: fast parallel (0,3° bis 25°), am liebsten direkt angrenzend
+    const ang = (a, b) => Math.acos(Math.min(1, Math.abs(vdot(a, b)))) * 180 / Math.PI;
+    const cands = inf.filter((x) => x.type === 'plane' && x.i !== T.i && vdot(x.n, T.n) > 0 && ang(x.n, T.n) > 0.3 && ang(x.n, T.n) < 25);
+    if (!cands.length) throw new Error('Ich finde keine gerade Fläche, an der ich die Schräge ausrichten kann.');
+    cands.sort((a, b) => (sharesEdge(all[b.i], all[T.i]) - sharesEdge(all[a.i], all[T.i])) || ang(a.n, T.n) - ang(b.n, T.n));
+    const S = cands[0];
+    const r = vnorm(vcross(S.n, T.n));
+    let d = vnorm(vcross(S.n, r));
+    if (vdot([T.c[0] - S.c[0], T.c[1] - S.c[1], T.c[2] - S.c[2]], d) > 0) d = d.map((v) => -v);
+    // seitliche Richtung: Normale der geraden Fläche quer zu d, an eine Hauptachse gerastet
+    let e = vnorm(S.n.map((v, i) => v - vdot(S.n, d) * d[i]));
+    const ax = [[1, 0, 0], [0, 1, 0], [0, 0, 1]].map((a) => (vdot(a, e) < 0 ? a.map((v) => -v) : a)).sort((a, b) => vdot(b, e) - vdot(a, e))[0];
+    const snap = (v) => { const q = [0, 1, 2].find((i) => Math.abs(v[i]) > 0.99); return q === undefined ? v : v.map((x, i) => (i === q ? Math.sign(x) : 0)); };
+    d = snap(d);
+    if (vdot(ax, e) > 0.85 && Math.abs(vdot(ax, d)) < 1e-3) e = ax;
+    else e = vnorm(e.map((v, i) => v - vdot(e, d) * d[i]));
+    let b = vnorm(vcross(d, e)); e = vnorm(vcross(b, d));
+    // in ein Rechenkoordinatensystem drehen: e = x, b = y, d = z
+    const a3 = new oc.gp_Ax3_3(new oc.gp_Pnt_3(0, 0, 0), gp.dir(d), gp.dir(e));
+    const toL = new oc.gp_Trsf_1(); toL.SetTransformation_2(a3);
+    const ident = Math.abs(e[0] - 1) < 1e-12 && Math.abs(b[1] - 1) < 1e-12 && Math.abs(d[2] - 1) < 1e-12;
+    const O = ident ? shape : new oc.BRepBuilderAPI_Transform_2(shape, toL, true).Shape();
+    const L = (p) => [vdot(p, e), vdot(p, b), vdot(p, d)];
+    const nT = L(T.n);
+    const k = -nT[2] / nT[0];
+    if (!isFinite(k) || Math.abs(k) < 1e-4) throw new Error('Die Fläche ist schon gerade.');
+    const fL = faceList(O);
+    const tb = meshBox(fL[T.i]), ob = meshBox(O), sb = meshBox(fL[S.i]);
+    const zTop = tb[5], zBot = tb[2];
+    const zTip = zBot + 0.04 * (zTop - zBot);
+    const h = Math.min(1, 0.5 * (sb[5] - sb[2]));
+    if (h < 0.05) throw new Error('Die gerade Fläche ist zu kurz.');
+    // die größte ebene Fläche derselben Schräge rechnet am saubersten; liegt die Wahl auf der Gegenseite, gespiegelt suchen
+    if (depth < 2) {
+      const axI = [0, 1, 2].find((q) => Math.abs(e[q]) > 0.999);
+      if (axI !== undefined && e[axI] < 0) {
+        const mir = (v) => v.map((x, q) => (q === axI ? -x : x));
+        const mn = mir(T.n), mc = mir(T.c);
+        const g = inf.filter((x) => x.type === 'plane' && vdot(x.n, mn) > 0.999).sort((a, c) => Math.hypot(...a.c.map((v, q) => v - mc[q])) - Math.hypot(...c.c.map((v, q) => v - mc[q])))[0];
+        if (g) return straighten(shape, g.i, depth + 1);
+        throw new Error('Bitte die Schräge auf der anderen Seite wählen.');
+      }
+      if (depth === 0) {
+        const kOf = (x) => { const m = L(x.n); return Math.abs(m[0]) > 1e-6 ? -m[2] / m[0] : NaN; };
+        let best = null;
+        for (const x of inf) if (x.type === 'plane' && Math.abs(kOf(x) - k) < 0.01 && L(x.c)[0] > 0 && Math.abs(L(x.n)[0]) > 0.5 && (!best || x.area > best.area)) best = x;
+        if (best && best.i !== T.i) return straighten(shape, best.i, 2);
+      }
+    }
+    if (tb[0] <= 0) throw new Error('Die Schräge muss außen liegen, links und rechts der Mitte.');
+    // innerste Fläche, die mit der Schräge mitläuft, bestimmt die freie Mitte
+    let xMin = tb[0];
+    for (const f of fL) { const bb = meshBox(f); if (!bb) continue; if (Math.abs(bb[2] - zBot) < 1 && Math.abs(bb[5] - zTop) < 1 && bb[0] > 0 && bb[0] < xMin) xMin = bb[0]; }
+    const xb = 0.92 * xMin;
+    if (xb < 0.3) throw new Error('Die Schräge liegt zu nah an der Mitte.');
+    const xEdge = Math.min(ob[3], -ob[0]) - 0.3;
+    const t = k * (zTop + 0.02 - zTip); // Profil des Prismas stammt von zTop + 0.02
+    // Gegenstück auf der anderen Seite?
+    const mirror = inf.find((x) => x.type === 'plane' && x.i !== T.i && (() => { const m = L(x.n); return Math.abs(m[0] + nT[0]) < 0.02 && Math.abs(m[1] - nT[1]) < 0.02 && Math.abs(m[2] - nT[2]) < 0.02; })());
+    const both = !!mirror;
+    const tL = t;
+    // Grundplatte: ebene Fläche quer zu y knapp unter der Schräge
+    let yBase = NaN, bestD = Infinity;
+    for (const x of inf) {
+      if (x.type !== 'plane') continue; const m = L(x.n); if (Math.abs(Math.abs(m[1]) - 1) > 1e-3) continue;
+      const lvl = L(x.c)[1];
+      const dist = lvl < tb[1] - 1e-3 ? tb[1] - lvl : lvl > tb[4] + 1e-3 ? lvl - tb[4] : Infinity;
+      if (dist < bestD) { bestD = dist; yBase = lvl; }
+    }
+    const up = isFinite(yBase) ? (yBase < tb[1] ? 1 : -1) : 1; // Körper liegt auf dieser Seite der Platte
+    const B = 1e3;
+    // 1) Mitte: gerade Zone als Prisma nach unten verlängern
+    const sides = both ? [1, -1] : [1];
+    let M = O;
+    for (const sd of sides) {
+      const z0 = zTop + 0.02;
+      const P0 = common(O, sd > 0 ? mkBox(xb, -B, z0, xEdge, B, z0 + h) : mkBox(-xEdge, -B, z0, -xb, B, z0 + h));
+      for (const f of faceList(P0)) {
+        const fi = faceInfo(f, 0);
+        if (fi.type !== 'plane' || Math.abs(fi.n[2]) < 0.999 || Math.abs(fi.c[2] - z0) > 1e-3) continue;
+        const pr = new oc.BRepPrimAPI_MakePrism_1(f, new oc.gp_Vec_4(0, 0, zTip - 0.5 - z0), false, true).Shape();
+        M = fuse(M, pr);
+      }
+    }
+    // Bohrungen quer zur Laufrichtung wieder freischneiden
+    let voids = null;
+    for (const x of faceList(O).map((f, i) => [f, faceInfo(f, i)])) {
+      const [f, fi] = x; if (!fi.hole || !['cyl', 'cone'].includes(fi.type) || Math.abs(fi.d[2]) > 0.5) continue;
+      const [lo, hi] = axisExtent(f, fi.o, fi.d);
+      const rr = fi.type === 'cyl' ? fi.r : (() => { const bb = meshBox(f); return 0.5 * Math.max(bb[3] - bb[0], bb[4] - bb[1], bb[5] - bb[2]); })();
+      const env = cut(cylinderAlong(fi.o, fi.d, rr + 0.1, lo, hi, 0.05), O);
+      voids = voids ? fuse(voids, env) : env;
+    }
+    if (voids) M = cut(M, voids);
+    // 2) Spitze: seitlich verschieben, Mitte strecken, an der Plattenkontur kappen
+    const tipBody = common(O, !isFinite(yBase) ? mkBox(-B, -B, -B, B, B, zTip) : up > 0 ? mkBox(-B, yBase, -B, B, B, zTip) : mkBox(-B, -B, -B, B, yBase, zTip));
+    const pieces = [];
+    const tr = (sh, m) => gtrans(sh, m);
+    if (both) {
+      pieces.push(tr(common(tipBody, mkBox(xb, -B, -B, B, B, B)), [[1, 0, 0, t], [0, 1, 0, 0], [0, 0, 1, 0]]));
+      pieces.push(tr(common(tipBody, mkBox(-B, -B, -B, -xb, B, B)), [[1, 0, 0, -tL], [0, 1, 0, 0], [0, 0, 1, 0]]));
+      pieces.push(tr(common(tipBody, mkBox(-xb, -B, -B, xb, B, B)), [[(2 * xb + t + tL) / (2 * xb), 0, 0, (t - tL) / 2], [0, 1, 0, 0], [0, 0, 1, 0]]));
+    } else {
+      pieces.push(tr(common(tipBody, mkBox(xb, -B, -B, B, B, B)), [[1, 0, 0, t], [0, 1, 0, 0], [0, 0, 1, 0]]));
+      pieces.push(tr(common(tipBody, mkBox(0, -B, -B, xb, B, B)), [[(xb + t) / xb, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]));
+      pieces.push(common(tipBody, mkBox(-B, -B, -B, 0, B, B)));
+    }
+    if (isFinite(yBase)) {
+      const ym = yBase - up * 0.65;
+      const slab = common(O, mkBox(-B, ym - 0.1, -B, B, ym + 0.1, B));
+      const env = gtrans(slab, [[1, 0, 0, 0], [0, 100, 0, -99 * ym], [0, 0, 1, 0]]);
+      for (let i = 0; i < pieces.length; i++) pieces[i] = common(pieces[i], env);
+    }
+    M = cut(M, tipBody);
+    const safeFuse = (a, c) => {
+      const va = volume(a), vc = volume(c);
+      let out = fuse(a, c); let v = volume(out);
+      if (v < Math.max(va, vc) * 0.999) { out = fuse(c, a); v = volume(out); }
+      if (v < Math.max(va, vc) * 0.999) throw new Error('Verbinden ging nicht');
+      return out;
+    };
+    for (const p of pieces) M = safeFuse(M, p);
+    M = outerSolid(unify(M));
+    return ident ? M : new oc.BRepBuilderAPI_Transform_2(M, toL.Inverted(), true).Shape();
+  }
+
   const ops = {
     // Flächen entfernen und die Lücke aus den Nachbarflächen schließen (wie „Fläche löschen“ in Fusion)
     remove(shape, { faces }) {
@@ -240,6 +404,8 @@ export function createKernel(oc) {
       if (!mk.IsDone()) throw new Error(chamfer ? 'Fase ging nicht, eventuell zu groß.' : 'Rundung ging nicht, eventuell zu groß.');
       return mk.Shape();
     },
+    // schräge Seite so drehen, dass sie mit der geraden Fläche darüber fluchtet
+    straighten(shape, { face }) { return straighten(shape, face); },
     // neue Bohrung senkrecht in eine ebene Fläche
     hole(shape, { face, at, d: dia, depth }) {
       const all = faceList(shape); const info = faceInfo(all[face], face);
@@ -288,5 +454,6 @@ export function createKernel(oc) {
       return { bytes: writeStep(s, name) };
     },
     drop({ id }) { shapes.delete(id); return {}; },
+    _dbg: { get, faceList, faceInfo, result, gp, unify, heal },
   };
 }
