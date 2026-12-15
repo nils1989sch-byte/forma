@@ -84,7 +84,7 @@
         "provider": "github",
         "owner": "nils1989sch-byte",
         "repo": "forma",
-        "releaseType": "release"
+        "releaseType": "draft"
       }
     ],
     "compression": "maximum",

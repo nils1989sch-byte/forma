@@ -50,7 +50,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: node build.mjs --minify
-      - run: npx electron-builder --win nsis --x64 --publish always -c.publish.releaseType=draft
+      - run: npx electron-builder --win nsis --x64 --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Release veröffentlichen
